@@ -16,6 +16,8 @@ path = "src/main.rs"
 protobuf = "3.7"
 protobuf-json-mapping = "3.7"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# the method and the headers of a request librespot has no call of its own for
+http = "1"
 # the sign-in in the browser and the fetch of a cover; TLS as librespot's crates set it
 oauth2 = { version = "5.0", default-features = false, features = ["reqwest"] }
 reqwest = { version = "0.12", default-features = false, features = [
@@ -34,6 +36,10 @@ librespot-oauth = { path = "../app/third_party/librespot/oauth", default-feature
     "rustls-tls-webpki-roots",
 ] }
 librespot-protocol = { path = "../app/third_party/librespot/protocol" }
+
+[build-dependencies]
+# the collection messages, generated as librespot generates its own
+protobuf-codegen = "3.7"
 
 [profile.release]
 opt-level = 2

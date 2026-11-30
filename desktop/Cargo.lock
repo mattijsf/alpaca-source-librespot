@@ -38,6 +38,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "alpaca-source-librespot"
 version = "0.1.0"
 dependencies = [
+ "http",
  "librespot-core",
  "librespot-metadata",
  "librespot-oauth",
@@ -45,6 +46,7 @@ dependencies = [
  "librespot-protocol",
  "oauth2",
  "protobuf",
+ "protobuf-codegen",
  "protobuf-json-mapping",
  "reqwest",
  "tokio",

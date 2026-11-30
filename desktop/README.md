@@ -8,12 +8,12 @@ reads its answers from standard output:
 | Asked | Answered |
 | --- | --- |
 | `describe` | what it is |
-| `ask tracks "" <page>` | your liked songs, 500 a page |
+| `ask tracks "" <page>` | the songs you liked and the tracks of the albums you saved, 500 a page |
 | `ask playlists "" <page>` | your playlists |
 | `ask tracks <group> <page>` | the tracks of a playlist, an album or an artist |
 | `ask search <words> 0` | up to 100 tracks, and the albums and artists among them |
 | `ask track <id> 0` | one track |
-| `ask stamp "" 0` | a text that changes when your liked songs do |
+| `ask stamp "" 0` | a text that changes when your liked songs or saved albums do |
 | `audio <track> <milliseconds>` | the track's sound from there: 16-bit, stereo, 44,100 Hz |
 | `picture <track>` | the cover of the track's album |
 | `account`, `account in`, `account out` | who is signed in, signing in, signing out |
@@ -42,7 +42,8 @@ readable by you alone (modes 0700 and 0600).
 | `account/credentials.json` | the credential later runs sign in with |
 | `device.txt` | the id this computer has at the service, the same on every run |
 | `library/known.txt` | every track named so far, so its metadata is asked for once |
-| `library/liked.txt` | the ids of your liked songs as last read |
+| `library/albums.txt` | which tracks each saved album has, so an album is asked about once |
+| `library/liked.txt` | the ids of the tracks you have as last read: liked songs, then saved albums |
 | `library/shown/` | the last answer to each question, which its later pages are cut from |
 
 A library of tens of thousands of tracks is one session for its first page and none for
@@ -74,6 +75,7 @@ Folder) and put `source.txt` and `target/release/alpaca-source-librespot` in it.
 | `src/lines.rs` | the lines Alpaca reads |
 | `src/store.rs` | the folder for what is kept between runs |
 | `src/service.rs` | what is asked of the service, and the librespot session that asks it |
+| `build.rs` | generates the service's collection messages, which librespot carries as a `.proto` file only |
 | `src/read.rs` | the service's answers into tracks and groups |
 | `src/library.rs` | the answers to Alpaca's questions, with what is kept between runs |
 | `src/sound.rs` | a track's sound to standard output |

@@ -22,6 +22,8 @@ use librespot_protocol::extension_kind::ExtensionKind;
 use librespot_protocol::metadata;
 use librespot_protocol::playlist4_external::SelectedListContent;
 use protobuf::{EnumOrUnknown, Message};
+
+use crate::collection2v2::{PageRequest, PageResponse};
 use protobuf_json_mapping::ParseOptions;
 use tokio::runtime::Runtime;
 
@@ -45,6 +47,14 @@ const KIND_PATIENCE: Duration = Duration::from_secs(5);
 /// How many of the listener's playlists are asked for at once, and how often at most.
 const ROOTLIST_PAGE: usize = 120;
 const ROOTLIST_PAGES: usize = 50;
+/// How much of what the listener saved is asked for at once, and how often at most.
+const SAVED_PAGE: i32 = 300;
+const SAVED_PAGES: usize = 400;
+/// The set of the listener's collection that holds liked songs and saved albums, where
+/// it is asked for, and the kind of its messages.
+const SAVED_SET: &str = "collection";
+const SAVED_AT: &str = "/collection/v2/paging";
+const SAVED_KIND: &str = "application/vnd.collection-v2.spotify.proto";
 
 /// What to tell a listener who is not signed in.
 pub const SIGN_IN: &str = "nobody is signed in: sign in under Preferences > Sources";
@@ -60,8 +70,13 @@ pub trait Service {
     /// What is known of the tracks at `uris`: for each one the service answers for, the
     /// address it answers under and the track. It may leave some out.
     fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String>;
+    /// What is known of the albums at `uris`, likewise.
+    fn albums(&self, uris: &[String]) -> Result<Vec<(String, metadata::Album)>, String>;
     /// The listener's playlists and folders, all of them.
     fn rootlist(&self) -> Result<SelectedListContent, String>;
+    /// The addresses of all the listener saved to their library: liked songs and whole
+    /// albums.
+    fn saved(&self) -> Result<Vec<String>, String>;
 }
 
 /// The service over a librespot session.
@@ -200,6 +215,37 @@ impl Live {
             Err(_) => Err("the service did not answer in time".into()),
         }
     }
+
+    /// What is known of the things of `kind` at `uris`: for each one the service answers
+    /// for, the address it answers under and what it says.
+    fn metadata<M: Message>(
+        &self,
+        kind: ExtensionKind,
+        uris: &[String],
+    ) -> Result<Vec<(String, M)>, String> {
+        let asked = |uri: &String| EntityRequest {
+            entity_uri: uri.clone(),
+            query: vec![ExtensionQuery {
+                extension_kind: EnumOrUnknown::new(kind),
+                ..ExtensionQuery::default()
+            }],
+            ..EntityRequest::default()
+        };
+        let request = BatchedEntityRequest {
+            entity_request: uris.iter().map(asked).collect(),
+            ..BatchedEntityRequest::default()
+        };
+        let batch = self.ask(self.session.spclient().get_extended_metadata(request))?;
+        let mut answered = Vec::new();
+        for entity in batch.extended_metadata {
+            for data in entity.extension_data {
+                let held = data.extension_data.into_option();
+                let found = held.and_then(|held| M::parse_from_bytes(&held.value).ok());
+                answered.extend(found.map(|found| (data.entity_uri, found)));
+            }
+        }
+        Ok(answered)
+    }
 }
 
 impl Service for Live {
@@ -224,29 +270,46 @@ impl Service for Live {
     }
 
     fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String> {
-        let asked = |uri: &String| EntityRequest {
-            entity_uri: uri.clone(),
-            query: vec![ExtensionQuery {
-                extension_kind: EnumOrUnknown::new(ExtensionKind::TRACK_V4),
-                ..ExtensionQuery::default()
-            }],
-            ..EntityRequest::default()
-        };
-        let request = BatchedEntityRequest {
-            entity_request: uris.iter().map(asked).collect(),
-            ..BatchedEntityRequest::default()
-        };
-        let batch = self.ask(self.session.spclient().get_extended_metadata(request))?;
-        let mut answered = Vec::new();
-        for entity in batch.extended_metadata {
-            for data in entity.extension_data {
-                let held = data.extension_data.into_option();
-                let track =
-                    held.and_then(|held| metadata::Track::parse_from_bytes(&held.value).ok());
-                answered.extend(track.map(|track| (data.entity_uri, track)));
+        self.metadata(ExtensionKind::TRACK_V4, uris)
+    }
+
+    fn albums(&self, uris: &[String]) -> Result<Vec<(String, metadata::Album)>, String> {
+        self.metadata(ExtensionKind::ALBUM_V4, uris)
+    }
+
+    fn saved(&self) -> Result<Vec<String>, String> {
+        let kind = http::HeaderValue::from_static(SAVED_KIND);
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_TYPE, kind.clone());
+        headers.insert(http::header::ACCEPT, kind);
+        let (mut saved, mut token) = (Vec::new(), String::new());
+        for _ in 0..SAVED_PAGES {
+            let asked = PageRequest {
+                username: self.session.username(),
+                set: SAVED_SET.to_string(),
+                pagination_token: token,
+                limit: SAVED_PAGE,
+                ..PageRequest::default()
+            };
+            let body = asked
+                .write_to_bytes()
+                .map_err(|e| format!("could not ask for what is saved: {e}"))?;
+            let asking = self.session.spclient().request(
+                &http::Method::POST,
+                SAVED_AT,
+                Some(headers.clone()),
+                Some(&body),
+            );
+            let page = PageResponse::parse_from_bytes(&self.ask(asking)?)
+                .map_err(|e| format!("what is saved could not be read: {e}"))?;
+            let there = page.items.into_iter().filter(|item| !item.is_removed);
+            saved.extend(there.map(|item| item.uri));
+            token = page.next_page_token;
+            if token.is_empty() {
+                break;
             }
         }
-        Ok(answered)
+        Ok(saved)
     }
 
     fn rootlist(&self) -> Result<SelectedListContent, String> {
