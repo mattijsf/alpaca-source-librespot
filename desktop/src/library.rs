@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The answers to Alpaca's questions about what the listener has at the service: their
-//! liked songs a page at a time, their playlists, a playlist's or an album's tracks, a
+//! The answers to Alpaca's questions about what the listener has at the service: the
+//! songs they liked and the tracks of the albums they saved, a page at a time, their
+//! playlists, a playlist's or an album's tracks, a
 //! search, one track, and the stamp that says whether the liked songs changed.
 //!
 //! Alpaca starts this program anew for every question and every page, so what one run
 //! fetched the next finds in the store:
 //!
 //! - every track ever named, by its id, so a track's metadata is asked for once;
-//! - the liked songs' ids, for the two minutes between Alpaca asking for the stamp and
-//!   asking for the tracks;
+//! - which tracks an album has, so a saved album is asked about once;
+//! - the ids of the tracks the listener has, for the two minutes between Alpaca asking
+//!   for the stamp and asking for the tracks;
 //! - the whole of the last answer to a question, which its later pages are cut from
 //!   with nothing asked of the service.
 //!
@@ -20,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::lines::{self, Track};
-use crate::read::{self, TRACK};
+use crate::read::{self, ALBUM, TRACK};
 use crate::service::Service;
 use crate::store::Store;
 
@@ -37,8 +39,11 @@ const YOUNG: Duration = Duration::from_secs(120);
 
 /// Every track ever named, a kept line each.
 const KNOWN: &str = "library/known.txt";
-/// The liked songs' ids, a line each, in the service's order.
+/// The ids of the tracks the listener has, a line each: the liked songs, then the tracks
+/// of the saved albums.
 const LIKED: &str = "library/liked.txt";
+/// Each album asked about so far, a line each: its id, then its tracks' ids.
+const ALBUMS: &str = "library/albums.txt";
 
 /// The tracks `uri` holds, in its order with repeats kept: its pages are read one after
 /// the other, `most` at most. A page already read is not read again.
@@ -111,16 +116,69 @@ pub fn named(service: &dyn Service, store: &Store, uris: &[String]) -> Result<Ve
     Ok(tracks.collect())
 }
 
-/// The listener's liked songs, each once, in the service's order. With `fresh` they are
-/// read from the service; without, as they were read less than two minutes ago.
+/// The tracks of the albums at `albums`, in their order: as earlier runs kept them, and
+/// for the rest as the service says, which is kept. An album the service says nothing of
+/// has none.
+fn album_tracks(
+    service: &dyn Service,
+    store: &Store,
+    albums: &[String],
+) -> Result<Vec<String>, String> {
+    let kept = store.read(ALBUMS).unwrap_or_default();
+    let mut known: HashMap<String, Vec<String>> = kept
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(album, tracks)| {
+            let tracks = tracks.split_whitespace();
+            (album.to_string(), tracks.map(str::to_string).collect())
+        })
+        .collect();
+    let id = |uri: &str| uri.strip_prefix(ALBUM).unwrap_or(uri).to_string();
+    let missing: Vec<String> = albums
+        .iter()
+        .filter(|album| !known.contains_key(&id(album)))
+        .cloned()
+        .collect();
+    for batch in missing.chunks(BATCH) {
+        for (uri, album) in service.albums(batch)? {
+            let tracks = read::album_tracks(&album).into_iter();
+            let ids = tracks.filter_map(|uri| uri.strip_prefix(TRACK).map(str::to_string));
+            known.insert(id(&uri), ids.collect());
+        }
+    }
+    if !missing.is_empty() {
+        let mut lines: Vec<String> = known
+            .iter()
+            .map(|(album, tracks)| format!("{album}\t{}", tracks.join(" ")))
+            .collect();
+        lines.sort();
+        store.keep(ALBUMS, (lines.join("\n") + "\n").as_bytes())?;
+    }
+    let of = |album: &String| known.get(&id(album)).cloned().unwrap_or_default();
+    let tracks = albums.iter().flat_map(of);
+    Ok(tracks.map(|id| format!("{TRACK}{id}")).collect())
+}
+
+/// The tracks the listener has, each once: the songs they liked, then the tracks of the
+/// albums they saved. With `fresh` they are read from the service; without, as they were
+/// read less than two minutes ago.
 fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String>, String> {
     let young = store.age(LIKED).is_some_and(|age| age < YOUNG);
     if let Some(kept) = store.read(LIKED).filter(|_| young && !fresh) {
         return Ok(kept.lines().map(|id| format!("{TRACK}{id}")).collect());
     }
-    let uri = format!("spotify:user:{}:collection", service.user()?);
+    let saved = service.saved()?;
+    let albums: Vec<String> = saved
+        .iter()
+        .filter(|uri| uri.starts_with(ALBUM))
+        .cloned()
+        .collect();
+    let mut liked: Vec<String> = saved
+        .into_iter()
+        .filter(|uri| read::is_track(uri))
+        .collect();
+    liked.extend(album_tracks(service, store, &albums)?);
     let mut once = HashSet::new();
-    let mut liked = walk(service, &uri, MOST_PAGES)?;
     liked.retain(|uri| once.insert(uri.clone()));
     let ids: Vec<&str> = liked
         .iter()
@@ -273,7 +331,9 @@ mod tests {
     struct Recorded {
         contexts: HashMap<String, String>,
         pages: HashMap<String, String>,
-        /// Tracks the service says nothing of.
+        /// What the listener saved: tracks and albums.
+        saved: Vec<String>,
+        /// Tracks and albums the service says nothing of.
         silent: Vec<String>,
         asked: RefCell<Vec<String>>,
     }
@@ -302,6 +362,13 @@ mod tests {
                     self.pages.insert(format!("hm://{uri}/{at}"), page);
                 }
             }
+            self
+        }
+
+        /// The listener liked `count` tracks named `<name>0`, `<name>1`, ….
+        fn liking(mut self, name: &str, count: usize) -> Recorded {
+            self.saved
+                .extend((0..count).map(|n| format!("{TRACK}{name}{n}")));
             self
         }
 
@@ -352,6 +419,32 @@ mod tests {
             Ok(tracks.collect())
         }
 
+        fn albums(&self, uris: &[String]) -> Result<Vec<(String, metadata::Album)>, String> {
+            self.asked
+                .borrow_mut()
+                .push(format!("albums {}", uris.len()));
+            let said = uris.iter().filter(|uri| !self.silent.contains(uri));
+            // an album of two tracks, whose ids come from the last letter of the album's
+            let albums = said.map(|uri| {
+                let letter = uri.bytes().last().unwrap();
+                let mut disc = metadata::Disc::new();
+                for byte in [letter, letter + 1] {
+                    let mut track = metadata::Track::new();
+                    track.set_gid(vec![byte; 16]);
+                    disc.track.push(track);
+                }
+                let mut album = metadata::Album::new();
+                album.disc.push(disc);
+                (uri.clone(), album)
+            });
+            Ok(albums.collect())
+        }
+
+        fn saved(&self) -> Result<Vec<String>, String> {
+            self.asked.borrow_mut().push("saved".into());
+            Ok(self.saved.clone())
+        }
+
         fn rootlist(&self) -> Result<SelectedListContent, String> {
             self.asked.borrow_mut().push("rootlist".into());
             let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -361,8 +454,6 @@ mod tests {
                 .map_err(|e| e.to_string())
         }
     }
-
-    const LIKED_URI: &str = "spotify:user:listener:collection";
 
     fn scratch(name: &str) -> Store {
         let folder =
@@ -379,16 +470,15 @@ mod tests {
     #[test]
     fn the_liked_songs_come_a_page_at_a_time_with_one_look_at_the_service() {
         let store = scratch("liked");
-        let service = Recorded::default().holding(LIKED_URI, "s", 1203, 400);
+        let service = Recorded::default().liking("s", 1203);
         let first = answer(&service, &store, "tracks", "", 0).unwrap();
         assert_eq!(ids(&first).len(), 500);
         assert_eq!(ids(&first)[0], "s0");
         assert!(first.ends_with("more\n"));
         // each line is one Alpaca reads: the track by the id it was asked for by
         assert!(first.starts_with("track\ts0\tSong s0\tThe Band\tAn Album\t180000\t"));
-        // the context and its three further pages, and the tracks 200 at a time
-        assert_eq!((service.asked("context"), service.asked("page")), (1, 3));
-        assert_eq!(service.asked("tracks"), 7);
+        // one look at what is saved, and the tracks 200 at a time
+        assert_eq!((service.asked("saved"), service.asked("tracks")), (1, 7));
         // the later pages are cut from what was kept: nothing more is asked
         let second = answer(&service, &store, "tracks", "", 1).unwrap();
         let third = answer(&service, &store, "tracks", "", 2).unwrap();
@@ -396,24 +486,24 @@ mod tests {
         assert!(second.ends_with("more\n") && !third.ends_with("more\n"));
         assert_eq!(ids(&third).len(), 203);
         assert_eq!(answer(&service, &store, "tracks", "", 3).unwrap(), "");
-        assert_eq!(service.asked.borrow().len(), 11);
+        assert_eq!(service.asked.borrow().len(), 8);
         // listed again within two minutes: the ids as they were read, the tracks as kept
         answer(&service, &store, "tracks", "", 0).unwrap();
-        assert_eq!(service.asked.borrow().len(), 11);
+        assert_eq!(service.asked.borrow().len(), 8);
     }
 
     #[test]
     fn the_stamp_is_the_same_until_the_liked_songs_change() {
         let store = scratch("stamp");
-        let service = Recorded::default().holding(LIKED_URI, "s", 5, 2);
+        let service = Recorded::default().liking("s", 5);
         let before = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(before.starts_with("stamp\t5-"), "{before}");
         assert_eq!(answer(&service, &store, "stamp", "", 0).unwrap(), before);
         // the stamp looks at the service each time; the listing after it does not again
-        assert_eq!(service.asked("context"), 2);
+        assert_eq!(service.asked("saved"), 2);
         answer(&service, &store, "tracks", "", 0).unwrap();
-        assert_eq!(service.asked("context"), 2);
-        let more = Recorded::default().holding(LIKED_URI, "s", 6, 2);
+        assert_eq!(service.asked("saved"), 2);
+        let more = Recorded::default().liking("s", 6);
         assert_ne!(answer(&more, &store, "stamp", "", 0).unwrap(), before);
         // and the track that came is all that is asked for
         answer(&more, &store, "tracks", "", 0).unwrap();
@@ -475,19 +565,57 @@ mod tests {
     #[test]
     fn a_page_that_cannot_be_read_fails_the_whole_listing() {
         let store = scratch("broken");
-        let mut service = Recorded::default().holding(LIKED_URI, "s", 9, 3);
-        service
-            .pages
-            .remove("hm://spotify:user:listener:collection/2");
+        let mut service = Recorded::default().holding("spotify:playlist:long", "s", 9, 3);
+        service.pages.remove("hm://spotify:playlist:long/2");
         assert_eq!(
-            answer(&service, &store, "tracks", "", 0),
+            answer(&service, &store, "tracks", "playlist:long", 0),
             Err("the page is gone".into())
         );
         // and nothing of it is kept as the answer
         assert_eq!(
-            answer(&service, &store, "tracks", "", 1),
+            answer(&service, &store, "tracks", "playlist:long", 1),
             Err("the page is gone".into())
         );
+    }
+
+    #[test]
+    fn the_tracks_of_saved_albums_are_the_listeners_too_and_an_album_is_asked_about_once() {
+        let store = scratch("albums");
+        let track = |byte: u8| {
+            read::album_tracks(&{
+                let mut album = metadata::Album::new();
+                let mut disc = metadata::Disc::new();
+                let mut on = metadata::Track::new();
+                on.set_gid(vec![byte; 16]);
+                disc.track.push(on);
+                album.disc.push(disc);
+                album
+            })[0]
+                .clone()
+        };
+        let id = |byte: u8| track(byte).strip_prefix(TRACK).unwrap().to_string();
+        let mut service = Recorded::default().liking("s", 2);
+        // two saved albums, one the service says nothing of, and a liked song that is
+        // on the first album too
+        service.saved.push(format!("{ALBUM}albumA"));
+        service.saved.push(format!("{ALBUM}albumQ"));
+        service.saved.push(track(b'B'));
+        service.silent.push(format!("{ALBUM}albumQ"));
+        let all = answer(&service, &store, "tracks", "", 0).unwrap();
+        // the liked songs first, then the album's tracks, each once
+        assert_eq!(
+            ids(&all),
+            ["s0".to_string(), "s1".into(), id(b'B'), id(b'A')]
+        );
+        assert_eq!(service.asked("albums"), 1);
+        let before = answer(&service, &store, "stamp", "", 0).unwrap();
+        assert!(before.starts_with("stamp\t4-"));
+        // the album that is known is not asked about again; the silent one is
+        assert_eq!(*service.asked.borrow().last().unwrap(), "albums 1");
+        // an album saved more is another stamp
+        service.saved.push(format!("{ALBUM}albumX"));
+        let after = answer(&service, &store, "stamp", "", 0).unwrap();
+        assert!(after.starts_with("stamp\t6-") && after != before);
     }
 
     #[test]

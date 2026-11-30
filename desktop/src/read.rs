@@ -74,6 +74,18 @@ pub fn track(found: &metadata::Track) -> Option<Track> {
     })
 }
 
+/// The addresses of an album's tracks, in the order of its discs and of each disc.
+pub fn album_tracks(album: &metadata::Album) -> Vec<String> {
+    let tracks = album.disc.iter().flat_map(|disc| &disc.track);
+    let ids = tracks.map(|track| id(track.gid()));
+    ids.filter(|id| !id.is_empty())
+        .map(|id| format!("{TRACK}{id}"))
+        .collect()
+}
+
+/// What an album's address starts with.
+pub const ALBUM: &str = "spotify:album:";
+
 /// The tracks a page names, in its order with repeats kept, and the pages to read after
 /// it. Anything on it that is not a track is passed over. A page with no tracks that
 /// says where it is itself is read from there.
@@ -232,6 +244,29 @@ mod tests {
             (read.artist.as_str(), read.album_artist.as_str()),
             ("A Singer", "Various Artists")
         );
+    }
+
+    #[test]
+    fn an_albums_tracks_come_in_the_order_of_its_discs() {
+        let mut album = metadata::Album::new();
+        for disc in [[1u8, 2], [3, 4]] {
+            let mut on = metadata::Disc::new();
+            for byte in disc {
+                let mut track = metadata::Track::new();
+                track.set_gid(vec![byte; 16]);
+                on.track.push(track);
+            }
+            // a track with no id is passed over
+            on.track.push(metadata::Track::new());
+            album.disc.push(on);
+        }
+        let tracks = album_tracks(&album);
+        let expected: Vec<String> = [1u8, 2, 3, 4]
+            .iter()
+            .map(|byte| format!("{TRACK}{}", id(&[*byte; 16])))
+            .collect();
+        assert_eq!(tracks, expected);
+        assert_eq!(album_tracks(&metadata::Album::new()), Vec::<String>::new());
     }
 
     fn page_of(json: &str) -> ContextPage {
