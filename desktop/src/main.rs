@@ -11,6 +11,7 @@
 //!                               the artists they follow and an artist's albums
 //! audio <track> <milliseconds>  the track's sound from there on
 //! picture <track>               the cover of the track's album
+//! picture album:<id>            the cover of an album
 //! account                       who is signed in
 //! account in                    signs the listener in, in the browser on this computer
 //! account in code               the same by a code typed on the service's page, on any
@@ -106,19 +107,28 @@ impl Service for Later<'_> {
     }
 }
 
-/// The cover of the album of the track `id`: a JPEG file's bytes, fetched from the
-/// service's pictures. The track is one an earlier answer named, as a rule, and then
-/// no session is opened for it.
+/// The cover of the album of the track `id`, or of the album `id` when it names one as
+/// `album:` and its id: a JPEG file's bytes, fetched from the service's pictures. The
+/// track is one an earlier answer named, as a rule, and then no session is opened for
+/// it; an album is asked of the service.
 fn picture(store: &Store, id: &str) -> Result<Vec<u8>, String> {
-    let known = library::kept(store, id).or_else(|| {
-        let later = Later {
-            store,
-            live: OnceCell::new(),
-        };
-        let named = library::named(&later, store, &[format!("{TRACK}{id}")]).ok()?;
-        named.into_iter().next()
-    });
-    let cover = known.map(|track| track.cover).unwrap_or_default();
+    let later = Later {
+        store,
+        live: OnceCell::new(),
+    };
+    let album = read::group_uri(id).filter(|uri| uri.starts_with(read::ALBUM));
+    let cover = if let Some(uri) = album {
+        let found = later.albums(std::slice::from_ref(&uri))?;
+        let album = found.into_iter().find(|(at, _)| *at == uri);
+        album.map(|(_, album)| read::cover(&album))
+    } else {
+        let known = library::kept(store, id).or_else(|| {
+            let named = library::named(&later, store, &[format!("{TRACK}{id}")]).ok()?;
+            named.into_iter().next()
+        });
+        known.map(|track| track.cover)
+    };
+    let cover = cover.unwrap_or_default();
     if cover.is_empty() || !cover.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("there is no picture of this track".into());
     }

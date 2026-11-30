@@ -18,6 +18,7 @@ reads its answers from standard output:
 | `ask stamp "" 0` | a text that changes when your liked songs, saved albums or followed artists do |
 | `audio <track> <milliseconds>` | the track's sound from there: 16-bit, stereo, 44,100 Hz |
 | `picture <track>` | the cover of the track's album |
+| `picture album:<id>` | the cover of an album |
 | `account`, `account in`, `account out` | who is signed in, signing in, signing out |
 | `settings` | what you can set: the quality, 96, 160 or 320 kbit/s |
 | `set quality <kbit/s>` | sets it, for the tracks played from then on |
