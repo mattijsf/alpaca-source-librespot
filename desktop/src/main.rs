@@ -42,7 +42,7 @@ use librespot_protocol::metadata;
 use librespot_protocol::playlist4_external::SelectedListContent;
 
 use crate::read::TRACK;
-use crate::service::{Live, Service};
+use crate::service::{Live, Saved, Service};
 use crate::store::Store;
 
 /// Where the service keeps its pictures, by a picture's id.
@@ -89,8 +89,12 @@ impl Service for Later<'_> {
         self.live()?.rootlist()
     }
 
-    fn saved(&self) -> Result<Vec<String>, String> {
+    fn saved(&self) -> Result<Saved, String> {
         self.live()?.saved()
+    }
+
+    fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
+        self.live()?.unchanged(mark)
     }
 }
 
