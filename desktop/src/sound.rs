@@ -35,6 +35,16 @@ fn bytes(samples: &[f64], converter: &mut Converter) -> Vec<u8> {
     pcm.into_iter().flat_map(i16::to_le_bytes).collect()
 }
 
+/// The quality librespot asks for, for one in thousands of bits a second: the best for
+/// any it has no name for.
+fn bitrate(quality: u32) -> Bitrate {
+    match quality {
+        96 => Bitrate::Bitrate96,
+        160 => Bitrate::Bitrate160,
+        _ => Bitrate::Bitrate320,
+    }
+}
+
 /// The sink librespot writes into: standard output.
 struct Out {
     /// Set once nobody reads standard output any more.
@@ -62,12 +72,13 @@ impl Sink for Out {
 }
 
 /// Writes the sound of the track `id` from `from_ms` on to standard output, until the
-/// track is over or nobody reads any more.
+/// track is over or nobody reads any more. It is asked for in the quality `quality`, in
+/// thousands of bits a second; the service gives the nearest it has of the track.
 ///
 /// # Errors
 /// Says why there is no sound: the account cannot play, the service does not give the
 /// track, or the connection was lost.
-pub fn play(live: &Live, id: &str, from_ms: u32) -> Result<(), String> {
+pub fn play(live: &Live, id: &str, from_ms: u32, quality: u32) -> Result<(), String> {
     let track =
         SpotifyUri::from_uri(&format!("{TRACK}{id}")).map_err(|_| "there is no such track")?;
     let session = live.session().clone();
@@ -76,7 +87,7 @@ pub fn play(live: &Live, id: &str, from_ms: u32) -> Result<(), String> {
         return Err("this account is not Premium: the service plays here for Premium only".into());
     }
     let config = PlayerConfig {
-        bitrate: Bitrate::Bitrate320,
+        bitrate: bitrate(quality),
         ..PlayerConfig::default()
     };
     let gone = Arc::new(AtomicBool::new(false));
@@ -120,6 +131,15 @@ pub fn play(live: &Live, id: &str, from_ms: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_quality_that_can_be_set_is_one_librespot_asks_for() {
+        let asked: Vec<Bitrate> = crate::settings::QUALITIES.map(bitrate).to_vec();
+        assert!(matches!(
+            asked[..],
+            [Bitrate::Bitrate96, Bitrate::Bitrate160, Bitrate::Bitrate320]
+        ));
+    }
 
     #[test]
     fn samples_are_written_as_16_bits_the_low_byte_first() {

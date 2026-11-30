@@ -19,6 +19,8 @@ reads its answers from standard output:
 | `audio <track> <milliseconds>` | the track's sound from there: 16-bit, stereo, 44,100 Hz |
 | `picture <track>` | the cover of the track's album |
 | `account`, `account in`, `account out` | who is signed in, signing in, signing out |
+| `settings` | what you can set: the quality, 96, 160 or 320 kbit/s |
+| `set quality <kbit/s>` | sets it, for the tracks played from then on |
 
 A Premium account is required. The contract is Alpaca's
 [`core/sources`](https://github.com/mattijsf/alpaca/tree/main/core/sources).
@@ -43,6 +45,7 @@ readable by you alone (modes 0700 and 0600).
 | --- | --- |
 | `account/credentials.json` | the credential later runs sign in with |
 | `device.txt` | the id this computer has at the service, the same on every run |
+| `settings.txt` | what you set: the quality |
 | `library/known.txt` | every track named so far, so its metadata is asked for once |
 | `library/albums.txt` | which tracks each saved album has, so an album is asked about once |
 | `library/liked.txt` | the ids of the tracks you have as last read: liked songs, then saved albums |
