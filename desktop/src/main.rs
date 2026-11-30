@@ -7,7 +7,8 @@
 //! ```text
 //! describe                      what it is
 //! ask <kind> <id> <page>        a page of what the listener has, a line each: the songs
-//!                               they liked and the albums they saved, their playlists
+//!                               they liked and the albums they saved, their playlists,
+//!                               the artists they follow and an artist's albums
 //! audio <track> <milliseconds>  the track's sound from there on
 //! picture <track>               the cover of the track's album
 //! account                       who is signed in
@@ -89,12 +90,16 @@ impl Service for Later<'_> {
         self.live()?.rootlist()
     }
 
-    fn saved(&self) -> Result<Saved, String> {
-        self.live()?.saved()
+    fn artists(&self, uris: &[String]) -> Result<Vec<(String, metadata::Artist)>, String> {
+        self.live()?.artists(uris)
     }
 
-    fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
-        self.live()?.unchanged(mark)
+    fn saved(&self, set: &str) -> Result<Saved, String> {
+        self.live()?.saved(set)
+    }
+
+    fn unchanged(&self, set: &str, mark: &str) -> Result<Option<String>, String> {
+        self.live()?.unchanged(set, mark)
     }
 }
 

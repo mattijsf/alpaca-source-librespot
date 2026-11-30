@@ -2,16 +2,18 @@
 
 //! The answers to Alpaca's questions about what the listener has at the service: the
 //! songs they liked and the tracks of the albums they saved, a page at a time, their
-//! playlists, a playlist's or an album's tracks, a
-//! search, one track, and the stamp that says whether the liked songs changed.
+//! playlists, the artists they follow, an artist's albums, the tracks of a playlist, an
+//! album or an artist, a search, one track, and the stamp that says whether any of what
+//! the listener has changed.
 //!
 //! Alpaca starts this program anew for every question and every page, so what one run
 //! fetched the next finds in the store:
 //!
 //! - every track ever named, by its id, so a track's metadata is asked for once;
 //! - which tracks an album has, so a saved album is asked about once;
-//! - the ids of the tracks the listener has, with the service's mark of when they were
-//!   read: the stamp is then one question, whether anything changed since;
+//! - the ids of the tracks the listener has, and the artists they follow, each with the
+//!   service's mark of when they were read: the stamp is then a question each, whether
+//!   anything changed since;
 //! - the whole of the last answer to a question, which its later pages are cut from
 //!   with nothing asked of the service.
 //!
@@ -23,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::lines::{self, Track};
-use crate::read::{self, ALBUM, TRACK};
-use crate::service::{Saved, Service};
+use crate::read::{self, ALBUM, ARTIST, TRACK};
+use crate::service::{Saved, Service, ARTISTS_SET, SAVED_SET};
 use crate::store::Store;
 
 /// How many tracks or groups a page of an answer holds.
@@ -49,6 +51,10 @@ const MARK: &str = "library/mark.txt";
 const KEPT_EVERY: usize = 10;
 /// Each album asked about so far, a line each: its id, then its tracks' ids.
 const ALBUMS: &str = "library/albums.txt";
+/// The artists the listener follows, a line each: the id, then the name.
+const ARTISTS: &str = "library/artists.txt";
+/// The service's mark of when those were read.
+const ARTISTS_MARK: &str = "library/artists-mark.txt";
 
 /// The tracks `uri` holds, in its order with repeats kept: its pages are read one after
 /// the other, `most` at most. A page already read is not read again.
@@ -177,9 +183,10 @@ fn album_tracks(
 fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String>, String> {
     let young = store.age(LIKED).is_some_and(|age| age < YOUNG);
     if let Some(kept) = store.read(LIKED).filter(|_| young && !fresh) {
-        return Ok(kept.lines().map(|id| format!("{TRACK}{id}")).collect());
+        let ids = kept.lines().filter(|id| !id.is_empty());
+        return Ok(ids.map(|id| format!("{TRACK}{id}")).collect());
     }
-    let Saved { uris: saved, mark } = service.saved()?;
+    let Saved { uris: saved, mark } = service.saved(SAVED_SET)?;
     let albums: Vec<String> = saved
         .iter()
         .filter(|uri| uri.starts_with(ALBUM))
@@ -199,6 +206,87 @@ fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String
     store.keep(LIKED, (ids.join("\n") + "\n").as_bytes())?;
     store.keep(MARK, mark.as_bytes())?;
     Ok(liked)
+}
+
+/// The artists kept from an earlier run: each id with its name.
+fn kept_artists(store: &Store) -> Vec<(String, String)> {
+    let kept = store.read(ARTISTS).unwrap_or_default();
+    let lines = kept.lines().filter_map(|line| line.split_once('\t'));
+    lines
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect()
+}
+
+/// The artists the listener follows, each once as its id and its name. With `fresh`
+/// they are read from the service; without, as they were read less than two minutes
+/// ago. A name an earlier run kept is not asked for again, and an artist the service
+/// names no name for is left out.
+fn followed(
+    service: &dyn Service,
+    store: &Store,
+    fresh: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let young = store.age(ARTISTS).is_some_and(|age| age < YOUNG);
+    if young && !fresh {
+        return Ok(kept_artists(store));
+    }
+    let Saved { uris, mark } = service.saved(ARTISTS_SET)?;
+    let plain = |id: &&str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric());
+    let mut once = HashSet::new();
+    let ids: Vec<&str> = uris
+        .iter()
+        .filter_map(|uri| uri.strip_prefix(ARTIST))
+        .filter(plain)
+        .filter(|id| once.insert(*id))
+        .collect();
+    let mut names: HashMap<String, String> = kept_artists(store).into_iter().collect();
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !names.contains_key(**id))
+        .map(|id| format!("{ARTIST}{id}"))
+        .collect();
+    for batch in missing.chunks(BATCH) {
+        for (uri, found) in service.artists(batch)? {
+            let asked = uri.strip_prefix(ARTIST).filter(|_| batch.contains(&uri));
+            if let Some(id) = asked.filter(|_| !found.name().is_empty()) {
+                names.insert(
+                    id.to_string(),
+                    found.name().replace(['\t', '\n', '\r'], " "),
+                );
+            }
+        }
+    }
+    let named = ids.into_iter().filter_map(|id| {
+        let name = names.get(id)?.clone();
+        Some((id.to_string(), name))
+    });
+    let followed: Vec<(String, String)> = named.collect();
+    let lines: Vec<String> = followed
+        .iter()
+        .map(|(id, name)| format!("{id}\t{name}"))
+        .collect();
+    store.keep(ARTISTS, (lines.join("\n") + "\n").as_bytes())?;
+    store.keep(ARTISTS_MARK, mark.as_bytes())?;
+    Ok(followed)
+}
+
+/// The albums of the artist at `uri` as groups, in the order the service has them: the
+/// albums, then the singles. An artist the service says nothing of has none.
+fn albums_of(service: &dyn Service, uri: &str) -> Result<Vec<lines::Group>, String> {
+    let asked = [uri.to_string()];
+    let found = service.artists(&asked)?;
+    let Some((_, artist)) = found.into_iter().find(|(at, _)| at == uri) else {
+        return Ok(Vec::new());
+    };
+    let uris = read::artist_albums(&artist);
+    let mut named = HashMap::new();
+    for batch in uris.chunks(BATCH) {
+        named.extend(service.albums(batch)?);
+    }
+    let albums = uris
+        .iter()
+        .filter_map(|uri| read::album(uri, named.get(uri)?, artist.name()));
+    Ok(albums.collect())
 }
 
 /// A text that is the same while `ids` are the same in the same order.
@@ -297,6 +385,24 @@ pub fn answer(
             let lists = read::playlists(&service.rootlist()?, &service.user()?);
             Ok(lists.iter().map(lines::Group::line).collect())
         }),
+        "artists" => paged(store, "artists", page, || {
+            let followed = followed(service, store, false)?;
+            let groups = followed.into_iter().map(|(id, name)| lines::Group {
+                id: format!("artist:{id}"),
+                name,
+                detail: String::new(),
+                kind: "artist",
+            });
+            Ok(groups.map(|group| group.line()).collect())
+        }),
+        "albums" if !about.is_empty() => {
+            let uri = read::group_uri(about).filter(|uri| uri.starts_with(ARTIST));
+            let uri = uri.ok_or("there is no such artist")?;
+            paged(store, &format!("albums {about}"), page, || {
+                let albums = albums_of(service, &uri)?;
+                Ok(albums.iter().map(lines::Group::line).collect())
+            })
+        }
         "search" if about.trim().is_empty() => Ok(String::new()),
         "search" => {
             let uri = format!("spotify:search:{}", spelled(about));
@@ -319,9 +425,10 @@ pub fn answer(
             // tracks were last read; all of them read again where it cannot
             let kept = store.read(MARK).zip(store.read(LIKED));
             let same = kept.and_then(|(mark, ids)| {
-                let next = service.unchanged(mark.trim()).ok().flatten()?;
+                let next = service.unchanged(SAVED_SET, mark.trim()).ok().flatten()?;
                 let _ = store.keep(MARK, next.as_bytes());
-                Some(ids.lines().map(str::to_string).collect::<Vec<String>>())
+                let ids = ids.lines().filter(|id| !id.is_empty());
+                Some(ids.map(str::to_string).collect::<Vec<String>>())
             });
             let ids = match same {
                 Some(ids) => ids,
@@ -331,9 +438,22 @@ pub fn answer(
                     ids.map(str::to_string).collect()
                 }
             };
-            Ok(format!("{}\n", lines::stamp(&stamp(&ids))))
+            // the artists the listener follows likewise
+            let kept = store.read(ARTISTS_MARK).zip(store.read(ARTISTS));
+            let same = kept.and_then(|(mark, _)| {
+                let next = service.unchanged(ARTISTS_SET, mark.trim()).ok().flatten()?;
+                let _ = store.keep(ARTISTS_MARK, next.as_bytes());
+                Some(kept_artists(store))
+            });
+            let artists = match same {
+                Some(artists) => artists,
+                None => followed(service, store, true)?,
+            };
+            let artists = artists.into_iter().map(|(id, _)| format!("artist:{id}"));
+            let all: Vec<String> = ids.into_iter().chain(artists).collect();
+            Ok(format!("{}\n", lines::stamp(&stamp(&all))))
         }
-        // albums and artists are Alpaca's to group from the tracks
+        // the listener's albums are Alpaca's to group from the tracks
         _ => Ok(String::new()),
     }
 }
@@ -361,6 +481,10 @@ mod tests {
         pages: HashMap<String, String>,
         /// What the listener saved: tracks and albums.
         saved: Vec<String>,
+        /// The artists the listener follows, and what each is called. One with no name
+        /// here is one the service says nothing of.
+        follows: Vec<String>,
+        names: HashMap<String, String>,
         /// Tracks and albums the service says nothing of.
         silent: Vec<String>,
         /// The how-manieth question for tracks fails; none while 0.
@@ -468,23 +592,56 @@ mod tests {
                 }
                 let mut album = metadata::Album::new();
                 album.disc.push(disc);
+                album.set_name(format!("Album {}", &uri[uri.len() - 4..]));
                 (uri.clone(), album)
             });
             Ok(albums.collect())
         }
 
-        fn saved(&self) -> Result<Saved, String> {
-            self.asked.borrow_mut().push("saved".into());
-            // the mark is how much was saved: saved more or less, it is another
+        fn artists(&self, uris: &[String]) -> Result<Vec<(String, metadata::Artist)>, String> {
+            self.asked
+                .borrow_mut()
+                .push(format!("artists {}", uris.len()));
+            // an artist with an album of two releases and a single
+            let artists = uris.iter().filter_map(|uri| {
+                let mut artist = metadata::Artist::new();
+                artist.set_name(self.names.get(uri)?.clone());
+                let album = |byte: u8| {
+                    let mut album = metadata::Album::new();
+                    album.set_gid(vec![byte; 16]);
+                    album
+                };
+                let mut albums = metadata::AlbumGroup::new();
+                albums.album.extend([album(7), album(8)]);
+                let mut singles = metadata::AlbumGroup::new();
+                singles.album.push(album(9));
+                artist.album_group.push(albums);
+                artist.single_group.push(singles);
+                Some((uri.clone(), artist))
+            });
+            Ok(artists.collect())
+        }
+
+        fn saved(&self, set: &str) -> Result<Saved, String> {
+            let (said, held) = match set {
+                SAVED_SET => ("saved", &self.saved),
+                _ => ("followed", &self.follows),
+            };
+            self.asked.borrow_mut().push(said.into());
+            // the mark is how much is held: with more or less, it is another
             Ok(Saved {
-                uris: self.saved.clone(),
-                mark: self.saved.len().to_string(),
+                uris: held.clone(),
+                mark: held.len().to_string(),
             })
         }
 
-        fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
-            self.asked.borrow_mut().push("changed?".into());
-            let same = mark == self.saved.len().to_string();
+        fn unchanged(&self, set: &str, mark: &str) -> Result<Option<String>, String> {
+            let (said, held) = match set {
+                SAVED_SET => ("changed?", &self.saved),
+                _ => ("other artists?", &self.follows),
+            };
+            self.asked.borrow_mut().push(said.into());
+            let same = mark == held.len().to_string();
             Ok(same.then(|| mark.to_string()))
         }
 
@@ -542,16 +699,81 @@ mod tests {
         let before = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(before.starts_with("stamp\t5-"), "{before}");
         assert_eq!(answer(&service, &store, "stamp", "", 0).unwrap(), before);
-        // the second stamp is one question, whether anything changed; and the listing
-        // after a stamp does not look again
+        // the second stamp is a question for the tracks and one for the artists, whether
+        // anything changed; and the listing after a stamp does not look again
         assert_eq!((service.asked("saved"), service.asked("changed?")), (1, 1));
+        assert_eq!(
+            (service.asked("followed"), service.asked("other artists?")),
+            (1, 1)
+        );
         answer(&service, &store, "tracks", "", 0).unwrap();
-        assert_eq!(service.asked.borrow().len(), 3);
+        assert_eq!(service.asked.borrow().len(), 5);
         let more = Recorded::default().liking("s", 6);
         assert_ne!(answer(&more, &store, "stamp", "", 0).unwrap(), before);
         // and the track that came is all that is asked for
         answer(&more, &store, "tracks", "", 0).unwrap();
         assert_eq!(*more.asked.borrow().last().unwrap(), "tracks 1");
+    }
+
+    /// A service where the listener follows the artists `names`, by ids `a0`, `a1`, ….
+    fn following(names: &[&str]) -> Recorded {
+        let mut service = Recorded::default();
+        for (at, name) in names.iter().enumerate() {
+            let uri = format!("{ARTIST}a{at}");
+            service.follows.push(uri.clone());
+            if !name.is_empty() {
+                service.names.insert(uri, (*name).to_string());
+            }
+        }
+        service
+    }
+
+    #[test]
+    fn the_artists_followed_are_listed_and_a_name_is_asked_for_once() {
+        let store = scratch("artists");
+        let service = following(&["The Band", "", "Solo"]);
+        let said = answer(&service, &store, "artists", "", 0).unwrap();
+        // the one the service names no name for is left out
+        assert_eq!(
+            said,
+            "group\tartist:a0\tThe Band\t\tartist\ngroup\tartist:a2\tSolo\t\tartist\n"
+        );
+        assert_eq!(service.asked("artists"), 1);
+        // the stamp counts them with the tracks, and is another when one more is followed
+        let before = answer(&service, &store, "stamp", "", 0).unwrap();
+        // also the second time, when the empty list of liked songs is read as it was kept
+        assert!(before.starts_with("stamp\t2-"), "{before}");
+        assert_eq!(answer(&service, &store, "stamp", "", 0).unwrap(), before);
+        assert_eq!(service.asked("other artists?"), 2);
+        let more = following(&["The Band", "", "Solo", "New"]);
+        assert_ne!(answer(&more, &store, "stamp", "", 0).unwrap(), before);
+        // only the names not kept yet were asked for: the new one, and the one that had none
+        assert_eq!(*more.asked.borrow().last().unwrap(), "artists 2");
+        let said = answer(&more, &store, "artists", "", 0).unwrap();
+        assert!(
+            said.ends_with("group\tartist:a3\tNew\t\tartist\n"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn an_artists_albums_come_each_once_the_albums_before_the_singles() {
+        let store = scratch("artist-albums");
+        let service = following(&["The Band"]);
+        let said = answer(&service, &store, "albums", "artist:a0", 0).unwrap();
+        let rows: Vec<Vec<&str>> = said.lines().map(|l| l.split('\t').collect()).collect();
+        // of the album's two releases the first, then the single; who they are by is the
+        // artist where the album names nobody
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0][1].starts_with("album:") && rows[0][1] != rows[1][1]);
+        assert_eq!((rows[0][3], rows[0][4]), ("The Band", "album"));
+        assert_eq!(service.asked("albums"), 1);
+        // an artist the service does not know has none; what is no artist is refused
+        let none = answer(&service, &store, "albums", "artist:zz", 0).unwrap();
+        assert_eq!(none, "");
+        assert!(answer(&service, &store, "albums", "album:a0", 0).is_err());
+        // the listener's own albums are Alpaca's to group from the tracks
+        assert_eq!(answer(&service, &store, "albums", "", 0).unwrap(), "");
     }
 
     #[test]
@@ -654,13 +876,17 @@ mod tests {
         assert_eq!(service.asked("albums"), 1);
         let before = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(before.starts_with("stamp\t4-"));
-        assert_eq!(*service.asked.borrow().last().unwrap(), "changed?");
+        assert_eq!((service.asked("saved"), service.asked("changed?")), (1, 1));
         // an album saved more is another stamp; the album that is known is not asked
         // about again, the silent one is
         service.saved.push(format!("{ALBUM}albumX"));
         let after = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(after.starts_with("stamp\t6-") && after != before);
-        assert_eq!(*service.asked.borrow().last().unwrap(), "albums 2");
+        assert!(service
+            .asked
+            .borrow()
+            .iter()
+            .any(|asked| asked == "albums 2"));
     }
 
     #[test]
