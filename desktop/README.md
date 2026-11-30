@@ -10,10 +10,12 @@ reads its answers from standard output:
 | `describe` | what it is |
 | `ask tracks "" <page>` | the songs you liked and the tracks of the albums you saved, 500 a page |
 | `ask playlists "" <page>` | your playlists |
+| `ask artists "" <page>` | the artists you follow |
+| `ask albums <artist> <page>` | an artist's albums, then its singles |
 | `ask tracks <group> <page>` | the tracks of a playlist, an album or an artist |
 | `ask search <words> 0` | up to 100 tracks, and the albums and artists among them |
 | `ask track <id> 0` | one track |
-| `ask stamp "" 0` | a text that changes when your liked songs or saved albums do |
+| `ask stamp "" 0` | a text that changes when your liked songs, saved albums or followed artists do |
 | `audio <track> <milliseconds>` | the track's sound from there: 16-bit, stereo, 44,100 Hz |
 | `picture <track>` | the cover of the track's album |
 | `account`, `account in`, `account out` | who is signed in, signing in, signing out |
@@ -45,10 +47,12 @@ readable by you alone (modes 0700 and 0600).
 | `library/albums.txt` | which tracks each saved album has, so an album is asked about once |
 | `library/liked.txt` | the ids of the tracks you have as last read: liked songs, then saved albums |
 | `library/mark.txt` | the service's mark of when they were read, to ask whether anything changed since |
+| `library/artists.txt` | the artists you follow as last read, each id with its name |
+| `library/artists-mark.txt` | the service's mark of when those were read |
 | `library/shown/` | the last answer to each question, which its later pages are cut from |
 
 A library of tens of thousands of tracks is one session for its first page and none for
-the rest. The stamp is one request while nothing changed. Metadata is kept every 2,000
+the rest. The stamp is two requests while nothing changed. Metadata is kept every 2,000
 tracks, so a first listing that is stopped goes on from there.
 
 With 60,000 liked songs and 3,000 saved albums the first listing is about 525 requests

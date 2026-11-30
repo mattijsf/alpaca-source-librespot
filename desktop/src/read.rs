@@ -85,6 +85,36 @@ pub fn album_tracks(album: &metadata::Album) -> Vec<String> {
 
 /// What an album's address starts with.
 pub const ALBUM: &str = "spotify:album:";
+/// What an artist's address starts with.
+pub const ARTIST: &str = "spotify:artist:";
+
+/// The addresses of the albums an artist has, each once: the albums in the service's
+/// order, then the singles. Of the several releases of one album it is the first.
+pub fn artist_albums(artist: &metadata::Artist) -> Vec<String> {
+    let groups = artist.album_group.iter().chain(&artist.single_group);
+    let firsts = groups.filter_map(|group| group.album.first());
+    let mut once = std::collections::HashSet::new();
+    let ids = firsts.map(|album| id(album.gid()));
+    ids.filter(|id| !id.is_empty() && once.insert(id.clone()))
+        .map(|id| format!("{ALBUM}{id}"))
+        .collect()
+}
+
+/// The album at `uri` as a group whose tracks Alpaca asks for; `None` for one with no
+/// name. Its detail is who it is by: its first artist, or with none said `by`.
+pub fn album(uri: &str, found: &metadata::Album, by: &str) -> Option<Group> {
+    let id = uri.strip_prefix(ALBUM)?;
+    if found.name().is_empty() {
+        return None;
+    }
+    let named = found.artist.first().map_or("", |artist| artist.name());
+    Some(Group {
+        id: format!("album:{id}"),
+        name: found.name().to_string(),
+        detail: if named.is_empty() { by } else { named }.to_string(),
+        kind: "album",
+    })
+}
 
 /// The tracks a page names, in its order with repeats kept, and the pages to read after
 /// it. Anything on it that is not a track is passed over. A page with no tracks that

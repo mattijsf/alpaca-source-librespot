@@ -50,9 +50,11 @@ const ROOTLIST_PAGES: usize = 50;
 /// How much of what the listener saved is asked for at once, and how often at most.
 const SAVED_PAGE: i32 = 300;
 const SAVED_PAGES: usize = 400;
-/// The set of the listener's collection that holds liked songs and saved albums, where
-/// it is asked for, and the kind of its messages.
-const SAVED_SET: &str = "collection";
+/// The sets of the listener's collection: the one that holds liked songs and saved
+/// albums and the one that holds the artists they follow; where a set is asked for, and
+/// the kind of its messages.
+pub const SAVED_SET: &str = "collection";
+pub const ARTISTS_SET: &str = "artist";
 const SAVED_AT: &str = "/collection/v2/paging";
 const CHANGED_AT: &str = "/collection/v2/delta";
 const SAVED_KIND: &str = "application/vnd.collection-v2.spotify.proto";
@@ -73,20 +75,23 @@ pub trait Service {
     fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String>;
     /// What is known of the albums at `uris`, likewise.
     fn albums(&self, uris: &[String]) -> Result<Vec<(String, metadata::Album)>, String>;
+    /// What is known of the artists at `uris`, likewise: each with the albums it has.
+    fn artists(&self, uris: &[String]) -> Result<Vec<(String, metadata::Artist)>, String>;
     /// The listener's playlists and folders, all of them.
     fn rootlist(&self) -> Result<SelectedListContent, String>;
-    /// All the listener saved to their library: liked songs and whole albums.
-    fn saved(&self) -> Result<Saved, String>;
-    /// Whether what the listener saved is as it was when the service gave `mark`: the
-    /// mark to keep from now on when it is, `None` when it changed or the service cannot
-    /// tell from that mark.
-    fn unchanged(&self, mark: &str) -> Result<Option<String>, String>;
+    /// All the listener has in the set `set` of their collection: liked songs and
+    /// whole albums in [`SAVED_SET`], the artists they follow in [`ARTISTS_SET`].
+    fn saved(&self, set: &str) -> Result<Saved, String>;
+    /// Whether the set `set` is as it was when the service gave `mark`: the mark to
+    /// keep from now on when it is, `None` when it changed or the service cannot tell
+    /// from that mark.
+    fn unchanged(&self, set: &str, mark: &str) -> Result<Option<String>, String>;
 }
 
-/// What the listener saved to their library.
+/// What a set of the listener's collection holds.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Saved {
-    /// The addresses of the tracks and the albums.
+    /// The addresses: of tracks and albums, or of artists.
     pub uris: Vec<String>,
     /// The service's mark of the moment they were read, to ask later whether anything
     /// changed since.
@@ -302,12 +307,16 @@ impl Service for Live {
         self.metadata(ExtensionKind::ALBUM_V4, uris)
     }
 
-    fn saved(&self) -> Result<Saved, String> {
+    fn artists(&self, uris: &[String]) -> Result<Vec<(String, metadata::Artist)>, String> {
+        self.metadata(ExtensionKind::ARTIST_V4, uris)
+    }
+
+    fn saved(&self, set: &str) -> Result<Saved, String> {
         let (mut saved, mut token) = (Saved::default(), String::new());
         for page in 0..SAVED_PAGES {
             let asked = PageRequest {
                 username: self.session.username(),
-                set: SAVED_SET.to_string(),
+                set: set.to_string(),
                 pagination_token: token,
                 limit: SAVED_PAGE,
                 ..PageRequest::default()
@@ -332,10 +341,10 @@ impl Service for Live {
         Ok(saved)
     }
 
-    fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
+    fn unchanged(&self, set: &str, mark: &str) -> Result<Option<String>, String> {
         let asked = DeltaRequest {
             username: self.session.username(),
-            set: SAVED_SET.to_string(),
+            set: set.to_string(),
             last_sync_token: mark.to_string(),
             ..DeltaRequest::default()
         };
