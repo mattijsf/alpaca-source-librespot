@@ -16,6 +16,8 @@
 //! account in code               the same by a code typed on the service's page, on any
 //!                               device
 //! account out                   forgets who was signed in
+//! settings                      what the listener can set: the quality
+//! set <id> <value>              sets it
 //! ```
 //!
 //! What it cannot do it says in one line on its standard error and ends with a failure;
@@ -30,6 +32,7 @@ mod library;
 mod lines;
 mod read;
 mod service;
+mod settings;
 mod sound;
 mod store;
 
@@ -142,6 +145,8 @@ fn run(args: &[&str]) -> Result<(), String> {
         // not asked by Alpaca: for a listener whose browser is on another device
         ["account", "in", "code"] => account::sign_in(&store, &mut out, true)?,
         ["account", "out"] => account::sign_out(&store),
+        ["settings"] => print!("{}", settings::lines(&store)),
+        ["set", id, value] => settings::set(&store, id, value)?,
         ["ask", kind, about, page] => {
             let later = Later {
                 store: &store,
@@ -153,7 +158,8 @@ fn run(args: &[&str]) -> Result<(), String> {
         }
         ["audio", track, from] => {
             let live = Live::open(&store)?;
-            sound::play(&live, track, from.parse().unwrap_or(0))?;
+            let quality = settings::quality(&store);
+            sound::play(&live, track, from.parse().unwrap_or(0), quality)?;
         }
         ["picture", track] => {
             let bytes = picture(&store, track)?;
