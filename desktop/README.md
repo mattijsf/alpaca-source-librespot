@@ -1,0 +1,81 @@
+# Librespot for Alpaca on the desktop
+
+A music source for [Alpaca](https://github.com/mattijsf/alpaca) on macOS, Windows and
+Linux, built on the same pinned and patched librespot as the Android source in this
+repository. It is one program. Alpaca starts it for every question and every track, and
+reads its answers from standard output:
+
+| Asked | Answered |
+| --- | --- |
+| `describe` | what it is |
+| `ask tracks "" <page>` | your liked songs, 500 a page |
+| `ask playlists "" <page>` | your playlists |
+| `ask tracks <group> <page>` | the tracks of a playlist, an album or an artist |
+| `ask search <words> 0` | up to 100 tracks, and the albums and artists among them |
+| `ask track <id> 0` | one track |
+| `ask stamp "" 0` | a text that changes when your liked songs do |
+| `audio <track> <milliseconds>` | the track's sound from there: 16-bit, stereo, 44,100 Hz |
+| `picture <track>` | the cover of the track's album |
+| `account`, `account in`, `account out` | who is signed in, signing in, signing out |
+
+A Premium account is required. The contract is Alpaca's
+[`core/sources`](https://github.com/mattijsf/alpaca/tree/main/core/sources).
+
+## Signing in
+
+In Alpaca, Preferences > Sources > Sign In… opens the service's own page in your browser.
+After you allow it there, the browser comes back to this computer (`127.0.0.1`, port 5588
+or 8898) and the program has what it needs. It never sees your password. Where neither
+port is free, Alpaca shows a code to type on the service's page instead; `account in code`
+asks for that way on purpose, for a browser on another device.
+
+Sign Out forgets the sign-in and everything fetched for it.
+
+## What it keeps
+
+Everything is in the folder Alpaca names in `ALPACA_SOURCE_DATA`, apart from the program,
+so a newer copy of the program finds it. On macOS and Linux the folder and its files are
+readable by you alone (modes 0700 and 0600).
+
+| File | Holds |
+| --- | --- |
+| `account/credentials.json` | the credential later runs sign in with |
+| `device.txt` | the id this computer has at the service, the same on every run |
+| `library/known.txt` | every track named so far, so its metadata is asked for once |
+| `library/liked.txt` | the ids of your liked songs as last read |
+| `library/shown/` | the last answer to each question, which its later pages are cut from |
+
+A library of tens of thousands of tracks is one session for its first page and none for
+the rest. Sound opens a session for each track, and is asked for at 320 kbps where the
+track has it.
+
+## Build
+
+A Rust toolchain, 1.85 or later, and the submodule:
+
+```bash
+git submodule update --init
+desktop/tools/patch.sh          # the patches in app/third_party/patches, as the Android build applies them
+cd desktop
+cargo test                      # recorded answers; no account needed
+cargo build --release
+```
+
+## Install
+
+Make a folder `librespot` in Alpaca's Sources folder (Preferences > Sources > Show Sources
+Folder) and put `source.txt` and `target/release/alpaca-source-librespot` in it.
+
+## Code
+
+| File | What |
+| --- | --- |
+| `src/main.rs` | the verbs; a failure is one line on standard error |
+| `src/lines.rs` | the lines Alpaca reads |
+| `src/store.rs` | the folder for what is kept between runs |
+| `src/service.rs` | what is asked of the service, and the librespot session that asks it |
+| `src/read.rs` | the service's answers into tracks and groups |
+| `src/library.rs` | the answers to Alpaca's questions, with what is kept between runs |
+| `src/sound.rs` | a track's sound to standard output |
+| `src/account.rs` | signing in and out |
+| `tests/recorded/` | answers recorded from the service, the ones the Android tests read too |

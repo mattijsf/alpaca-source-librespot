@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The answers to Alpaca's questions about what the listener has at the service: their
+//! liked songs a page at a time, their playlists, a playlist's or an album's tracks, a
+//! search, one track, and the stamp that says whether the liked songs changed.
+//!
+//! Alpaca starts this program anew for every question and every page, so what one run
+//! fetched the next finds in the store:
+//!
+//! - every track ever named, by its id, so a track's metadata is asked for once;
+//! - the liked songs' ids, for the two minutes between Alpaca asking for the stamp and
+//!   asking for the tracks;
+//! - the whole of the last answer to a question, which its later pages are cut from
+//!   with nothing asked of the service.
+//!
+//! So a library of tens of thousands of tracks is one session for its first page and
+//! none for the rest.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use crate::lines::{self, Track};
+use crate::read::{self, TRACK};
+use crate::service::Service;
+use crate::store::Store;
+
+/// How many tracks or groups a page of an answer holds.
+pub const PAGE: usize = 500;
+/// How many tracks' metadata is asked for at once.
+const BATCH: usize = 200;
+/// How many pages of a context are read at most.
+const MOST_PAGES: usize = 500;
+/// How many tracks a search gives.
+const FOUND: usize = 100;
+/// How long the liked songs' ids are taken as they were last read.
+const YOUNG: Duration = Duration::from_secs(120);
+
+/// Every track ever named, a kept line each.
+const KNOWN: &str = "library/known.txt";
+/// The liked songs' ids, a line each, in the service's order.
+const LIKED: &str = "library/liked.txt";
+
+/// The tracks `uri` holds, in its order with repeats kept: its pages are read one after
+/// the other, `most` at most. A page already read is not read again.
+///
+/// # Errors
+/// A page that cannot be read fails the whole: half a list is not given as the list.
+pub fn walk(service: &dyn Service, uri: &str, most: usize) -> Result<Vec<String>, String> {
+    let context = service.context(uri)?;
+    let mut tracks = Vec::new();
+    let mut read_at: HashSet<String> = HashSet::new();
+    let mut pages = 0;
+    for page in read::pages(&context) {
+        pages += 1;
+        let (found, further) = read::page(page);
+        tracks.extend(found);
+        // what a page points on to is read before the page after it
+        let mut waiting = further;
+        waiting.reverse();
+        while let Some(url) = waiting.pop() {
+            if pages >= most || !read_at.insert(url.clone()) {
+                continue;
+            }
+            pages += 1;
+            let (found, further) = read::page(&service.page(&url)?);
+            tracks.extend(found);
+            waiting.extend(further.into_iter().rev());
+        }
+    }
+    Ok(tracks)
+}
+
+/// The tracks kept from earlier runs, by id.
+fn known(store: &Store) -> HashMap<String, Track> {
+    let kept = store.read(KNOWN).unwrap_or_default();
+    let tracks = kept.lines().filter_map(Track::read);
+    tracks.map(|track| (track.id.clone(), track)).collect()
+}
+
+/// The tracks at `uris`, in their order: what earlier runs kept of them, and for the
+/// rest what the service says, which is kept. A track the service says nothing of is
+/// left out. Each is known by the id it was asked for by, also where the service files
+/// it under another.
+pub fn named(service: &dyn Service, store: &Store, uris: &[String]) -> Result<Vec<Track>, String> {
+    let mut known = known(store);
+    let id = |uri: &str| uri.strip_prefix(TRACK).unwrap_or(uri).to_string();
+    let mut asked = HashSet::new();
+    let missing: Vec<String> = uris
+        .iter()
+        .filter(|uri| !known.contains_key(&id(uri)) && asked.insert(uri.as_str()))
+        .cloned()
+        .collect();
+    for batch in missing.chunks(BATCH) {
+        for (uri, found) in service.tracks(batch)? {
+            let read = read::track(&found).map(|track| Track {
+                id: id(&uri),
+                ..track
+            });
+            if let Some(track) = read.filter(|_| batch.contains(&uri)) {
+                known.insert(track.id.clone(), track);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let mut kept: Vec<&Track> = known.values().collect();
+        kept.sort_by(|a, b| a.id.cmp(&b.id));
+        let lines: Vec<String> = kept.into_iter().map(Track::kept).collect();
+        store.keep(KNOWN, (lines.join("\n") + "\n").as_bytes())?;
+    }
+    let tracks = uris.iter().filter_map(|uri| known.get(&id(uri)).cloned());
+    Ok(tracks.collect())
+}
+
+/// The listener's liked songs, each once, in the service's order. With `fresh` they are
+/// read from the service; without, as they were read less than two minutes ago.
+fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String>, String> {
+    let young = store.age(LIKED).is_some_and(|age| age < YOUNG);
+    if let Some(kept) = store.read(LIKED).filter(|_| young && !fresh) {
+        return Ok(kept.lines().map(|id| format!("{TRACK}{id}")).collect());
+    }
+    let uri = format!("spotify:user:{}:collection", service.user()?);
+    let mut once = HashSet::new();
+    let mut liked = walk(service, &uri, MOST_PAGES)?;
+    liked.retain(|uri| once.insert(uri.clone()));
+    let ids: Vec<&str> = liked
+        .iter()
+        .filter_map(|uri| uri.strip_prefix(TRACK))
+        .collect();
+    store.keep(LIKED, (ids.join("\n") + "\n").as_bytes())?;
+    Ok(liked)
+}
+
+/// A text that is the same while `ids` are the same in the same order.
+fn stamp(ids: &[String]) -> String {
+    // FNV-1a over the ids, a line end after each
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in ids.iter().flat_map(|id| id.bytes().chain(*b"\n")) {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{}-{hash:016x}", ids.len())
+}
+
+/// `words` as the service's search address spells them: letters and digits as they are,
+/// a space as `+`, anything else by its bytes.
+fn spelled(words: &str) -> String {
+    let mut spelled = String::new();
+    for byte in words.trim().bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
+                spelled.push(char::from(byte));
+            }
+            b' ' => spelled.push('+'),
+            other => spelled.push_str(&format!("%{other:02X}")),
+        }
+    }
+    spelled
+}
+
+/// Where the whole of the last answer about `what` is kept.
+fn shown(what: &str) -> String {
+    let plain: String = what
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("library/shown/{plain}.txt")
+}
+
+/// Page `page` of `lines`, and `more` after it when another follows.
+fn cut(lines: &[String], page: usize) -> String {
+    let from = page.saturating_mul(PAGE).min(lines.len());
+    let to = (from + PAGE).min(lines.len());
+    let mut text: String = lines[from..to]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if to < lines.len() {
+        text.push_str("more\n");
+    }
+    text
+}
+
+/// Page `page` of the answer about `what`. Its first page works the answer out with
+/// `whole` and keeps it; a later page is cut from what was kept, and works it out only
+/// when nothing was.
+fn paged(
+    store: &Store,
+    what: &str,
+    page: usize,
+    whole: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<String, String> {
+    let kept = (page > 0).then(|| shown(what));
+    if let Some(text) = kept.and_then(|kept| store.read(&kept)) {
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        return Ok(cut(&lines, page));
+    }
+    let lines = whole()?;
+    store.keep(&shown(what), (lines.join("\n") + "\n").as_bytes())?;
+    Ok(cut(&lines, page))
+}
+
+/// The lines that answer Alpaca's question of `kind` about `about`, page `page`.
+///
+/// # Errors
+/// Says why the service could not be asked, in words for the listener.
+pub fn answer(
+    service: &dyn Service,
+    store: &Store,
+    kind: &str,
+    about: &str,
+    page: usize,
+) -> Result<String, String> {
+    let lines = |tracks: Vec<Track>| tracks.iter().map(Track::line).collect::<Vec<String>>();
+    match kind {
+        "tracks" if about.is_empty() => paged(store, "liked", page, || {
+            let liked = liked(service, store, false)?;
+            Ok(lines(named(service, store, &liked)?))
+        }),
+        "tracks" => {
+            let uri = read::group_uri(about).ok_or("there is no such list")?;
+            paged(store, about, page, || {
+                let held = walk(service, &uri, MOST_PAGES)?;
+                Ok(lines(named(service, store, &held)?))
+            })
+        }
+        "playlists" => paged(store, "playlists", page, || {
+            let lists = read::playlists(&service.rootlist()?, &service.user()?);
+            Ok(lists.iter().map(lines::Group::line).collect())
+        }),
+        "search" if about.trim().is_empty() => Ok(String::new()),
+        "search" => {
+            let uri = format!("spotify:search:{}", spelled(about));
+            let mut once = HashSet::new();
+            let mut found = walk(service, &uri, 1)?;
+            found.retain(|uri| once.insert(uri.clone()));
+            found.truncate(FOUND);
+            let tracks = named(service, store, &found)?;
+            let groups = read::groups(&tracks);
+            let groups = groups.iter().map(lines::Group::line);
+            let all: Vec<String> = groups.chain(lines(tracks)).collect();
+            Ok(cut(&all, 0))
+        }
+        "track" if read::is_track(&format!("{TRACK}{about}")) => {
+            let tracks = named(service, store, &[format!("{TRACK}{about}")])?;
+            Ok(cut(&lines(tracks), 0))
+        }
+        "stamp" => {
+            let liked = liked(service, store, true)?;
+            Ok(format!("{}\n", lines::stamp(&stamp(&liked))))
+        }
+        // albums and artists are Alpaca's to group from the tracks
+        _ => Ok(String::new()),
+    }
+}
+
+/// The track with this id as an earlier run kept it, with nothing asked of the service.
+pub fn kept(store: &Store, id: &str) -> Option<Track> {
+    known(store).remove(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use librespot_protocol::context::Context;
+    use librespot_protocol::context_page::ContextPage;
+    use librespot_protocol::metadata;
+    use librespot_protocol::playlist4_external::SelectedListContent;
+
+    use super::*;
+
+    /// A service that answers from what the test gave it, and notes what it was asked.
+    #[derive(Default)]
+    struct Recorded {
+        contexts: HashMap<String, String>,
+        pages: HashMap<String, String>,
+        /// Tracks the service says nothing of.
+        silent: Vec<String>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl Recorded {
+        /// A context of `count` tracks named `<name>0`, `<name>1`, …, `a_page` on each of
+        /// its pages, the first in the context itself.
+        fn holding(mut self, uri: &str, name: &str, count: usize, a_page: usize) -> Recorded {
+            let ids: Vec<String> = (0..count).map(|n| format!("{name}{n}")).collect();
+            let chunks: Vec<&[String]> = ids.chunks(a_page).collect();
+            for (at, chunk) in chunks.iter().enumerate() {
+                let tracks: Vec<String> = chunk
+                    .iter()
+                    .map(|id| format!(r#"{{"uri": "{TRACK}{id}"}}"#))
+                    .collect();
+                let next = if at + 1 < chunks.len() {
+                    format!(r#""nextPageUrl": "hm://{uri}/{}", "#, at + 1)
+                } else {
+                    String::new()
+                };
+                let page = format!(r#"{{{next}"tracks": [{}]}}"#, tracks.join(", "));
+                if at == 0 {
+                    let context = format!(r#"{{"uri": "{uri}", "pages": [{page}]}}"#);
+                    self.contexts.insert(uri.to_string(), context);
+                } else {
+                    self.pages.insert(format!("hm://{uri}/{at}"), page);
+                }
+            }
+            self
+        }
+
+        fn asked(&self, what: &str) -> usize {
+            let asked = self.asked.borrow();
+            asked.iter().filter(|a| a.starts_with(what)).count()
+        }
+    }
+
+    impl Service for Recorded {
+        fn user(&self) -> Result<String, String> {
+            Ok("listener".into())
+        }
+
+        fn context(&self, uri: &str) -> Result<Context, String> {
+            self.asked.borrow_mut().push(format!("context {uri}"));
+            let json = self.contexts.get(uri).ok_or("no such context")?;
+            protobuf_json_mapping::parse_from_str::<Context>(json).map_err(|e| e.to_string())
+        }
+
+        fn page(&self, url: &str) -> Result<ContextPage, String> {
+            self.asked.borrow_mut().push(format!("page {url}"));
+            let json = self.pages.get(url).ok_or("the page is gone")?;
+            protobuf_json_mapping::parse_from_str::<ContextPage>(json).map_err(|e| e.to_string())
+        }
+
+        fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String> {
+            self.asked
+                .borrow_mut()
+                .push(format!("tracks {}", uris.len()));
+            let said = uris.iter().filter(|uri| !self.silent.contains(uri));
+            let tracks = said.map(|uri| {
+                let id = uri.strip_prefix(TRACK).unwrap();
+                let mut track = metadata::Track::new();
+                // the service files it under another address than it was asked by
+                track.set_canonical_uri(format!("{TRACK}other{id}"));
+                track.set_name(format!("Song {id}"));
+                track.set_duration(180_000);
+                let mut artist = metadata::Artist::new();
+                artist.set_name("The Band".into());
+                artist.set_gid(vec![1; 16]);
+                track.artist.push(artist);
+                let album = track.album.mut_or_insert_default();
+                album.set_name("An Album".into());
+                album.set_gid(vec![2; 16]);
+                (uri.clone(), track)
+            });
+            Ok(tracks.collect())
+        }
+
+        fn rootlist(&self) -> Result<SelectedListContent, String> {
+            self.asked.borrow_mut().push("rootlist".into());
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/recorded/rootlist.json");
+            let text = std::fs::read_to_string(file).unwrap();
+            protobuf_json_mapping::parse_from_str::<SelectedListContent>(&text)
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    const LIKED_URI: &str = "spotify:user:listener:collection";
+
+    fn scratch(name: &str) -> Store {
+        let folder =
+            std::env::temp_dir().join(format!("source-library-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        Store::at(&folder)
+    }
+
+    fn ids(answer: &str) -> Vec<String> {
+        let tracks = answer.lines().filter_map(Track::read);
+        tracks.map(|track| track.id).collect()
+    }
+
+    #[test]
+    fn the_liked_songs_come_a_page_at_a_time_with_one_look_at_the_service() {
+        let store = scratch("liked");
+        let service = Recorded::default().holding(LIKED_URI, "s", 1203, 400);
+        let first = answer(&service, &store, "tracks", "", 0).unwrap();
+        assert_eq!(ids(&first).len(), 500);
+        assert_eq!(ids(&first)[0], "s0");
+        assert!(first.ends_with("more\n"));
+        // each line is one Alpaca reads: the track by the id it was asked for by
+        assert!(first.starts_with("track\ts0\tSong s0\tThe Band\tAn Album\t180000\t"));
+        // the context and its three further pages, and the tracks 200 at a time
+        assert_eq!((service.asked("context"), service.asked("page")), (1, 3));
+        assert_eq!(service.asked("tracks"), 7);
+        // the later pages are cut from what was kept: nothing more is asked
+        let second = answer(&service, &store, "tracks", "", 1).unwrap();
+        let third = answer(&service, &store, "tracks", "", 2).unwrap();
+        assert_eq!(ids(&second)[0], "s500");
+        assert!(second.ends_with("more\n") && !third.ends_with("more\n"));
+        assert_eq!(ids(&third).len(), 203);
+        assert_eq!(answer(&service, &store, "tracks", "", 3).unwrap(), "");
+        assert_eq!(service.asked.borrow().len(), 11);
+        // listed again within two minutes: the ids as they were read, the tracks as kept
+        answer(&service, &store, "tracks", "", 0).unwrap();
+        assert_eq!(service.asked.borrow().len(), 11);
+    }
+
+    #[test]
+    fn the_stamp_is_the_same_until_the_liked_songs_change() {
+        let store = scratch("stamp");
+        let service = Recorded::default().holding(LIKED_URI, "s", 5, 2);
+        let before = answer(&service, &store, "stamp", "", 0).unwrap();
+        assert!(before.starts_with("stamp\t5-"), "{before}");
+        assert_eq!(answer(&service, &store, "stamp", "", 0).unwrap(), before);
+        // the stamp looks at the service each time; the listing after it does not again
+        assert_eq!(service.asked("context"), 2);
+        answer(&service, &store, "tracks", "", 0).unwrap();
+        assert_eq!(service.asked("context"), 2);
+        let more = Recorded::default().holding(LIKED_URI, "s", 6, 2);
+        assert_ne!(answer(&more, &store, "stamp", "", 0).unwrap(), before);
+        // and the track that came is all that is asked for
+        answer(&more, &store, "tracks", "", 0).unwrap();
+        assert_eq!(*more.asked.borrow().last().unwrap(), "tracks 1");
+    }
+
+    #[test]
+    fn a_playlist_keeps_its_repeats_and_leaves_out_what_the_service_does_not_know() {
+        let store = scratch("list");
+        let mut service = Recorded::default();
+        service.contexts.insert(
+            "spotify:playlist:abc".into(),
+            format!(
+                r#"{{"pages": [{{"tracks": [{{"uri": "{TRACK}a"}}, {{"uri": "{TRACK}gone"}},
+                {{"uri": "{TRACK}b"}}, {{"uri": "{TRACK}a"}}, {{"uri": "spotify:episode:e"}}]}}]}}"#
+            ),
+        );
+        service.silent.push(format!("{TRACK}gone"));
+        let list = answer(&service, &store, "tracks", "playlist:abc", 0).unwrap();
+        assert_eq!(ids(&list), ["a", "b", "a"]);
+        // the same track is asked for once
+        assert_eq!(*service.asked.borrow().last().unwrap(), "tracks 3");
+        assert!(answer(&service, &store, "tracks", "user:somebody", 0).is_err());
+        // the listener's playlists, from the recorded rootlist
+        let lists = answer(&service, &store, "playlists", "", 0).unwrap();
+        assert_eq!(
+            lists,
+            "group\tplaylist:0examplePlaylist000001\tDriving\t151 tracks\tplaylist\n\
+             group\tplaylist:37i9dQZF1EYkqdzj48dyYq\tDJ\tby spotify\tplaylist\n"
+        );
+    }
+
+    #[test]
+    fn a_search_gives_tracks_and_the_albums_and_artists_among_them() {
+        let store = scratch("search");
+        let service =
+            Recorded::default().holding("spotify:search:caf%C3%A9+del+mar", "f", 150, 150);
+        let found = answer(&service, &store, "search", " café del mar ", 0).unwrap();
+        assert_eq!(ids(&found).len(), 100);
+        assert!(!found.contains("more"));
+        let groups: Vec<&str> = found.lines().filter(|l| l.starts_with("group")).collect();
+        assert_eq!(groups.len(), 2);
+        assert!(
+            groups[0].starts_with("group\tartist:") && groups[0].ends_with("\tThe Band\t\tartist")
+        );
+        assert!(groups[1].ends_with("\tAn Album\tThe Band\talbum"));
+        // nothing to look for asks nothing
+        assert_eq!(answer(&service, &store, "search", "  ", 0).unwrap(), "");
+        // one track, from what the search kept
+        let asked = service.asked.borrow().len();
+        let one = answer(&service, &store, "track", "f7", 0).unwrap();
+        assert_eq!(ids(&one), ["f7"]);
+        assert_eq!(service.asked.borrow().len(), asked);
+        assert_eq!(kept(&store, "f7").unwrap().title, "Song f7");
+        assert_eq!(answer(&service, &store, "track", "no/such", 0).unwrap(), "");
+        assert_eq!(answer(&service, &store, "albums", "", 0).unwrap(), "");
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_read_fails_the_whole_listing() {
+        let store = scratch("broken");
+        let mut service = Recorded::default().holding(LIKED_URI, "s", 9, 3);
+        service
+            .pages
+            .remove("hm://spotify:user:listener:collection/2");
+        assert_eq!(
+            answer(&service, &store, "tracks", "", 0),
+            Err("the page is gone".into())
+        );
+        // and nothing of it is kept as the answer
+        assert_eq!(
+            answer(&service, &store, "tracks", "", 1),
+            Err("the page is gone".into())
+        );
+    }
+
+    #[test]
+    fn a_context_that_points_at_itself_is_read_once() {
+        let mut service = Recorded::default();
+        service.contexts.insert(
+            "spotify:album:x".into(),
+            r#"{"pages": [{"pageUrl": "hm://one"}, {"tracks": [{"uri": "spotify:track:z"}]}]}"#
+                .into(),
+        );
+        service.pages.insert(
+            "hm://one".into(),
+            format!(r#"{{"nextPageUrl": "hm://one", "tracks": [{{"uri": "{TRACK}y"}}]}}"#),
+        );
+        let held = walk(&service, "spotify:album:x", MOST_PAGES).unwrap();
+        assert_eq!(held, [format!("{TRACK}y"), format!("{TRACK}z")]);
+        assert_eq!(service.asked("page"), 1);
+        // no more pages are read than asked for
+        let long = Recorded::default().holding("spotify:search:a", "f", 10, 2);
+        assert_eq!(walk(&long, "spotify:search:a", 1).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn words_are_spelled_for_the_search_address() {
+        assert_eq!(spelled("a b"), "a+b");
+        assert_eq!(spelled("AC/DC & co."), "AC%2FDC+%26+co.");
+        assert_eq!(stamp(&[]), "0-cbf29ce484222325");
+    }
+}

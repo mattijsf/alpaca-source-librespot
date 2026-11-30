@@ -11,6 +11,9 @@ librespot here and played by Andamp through its own equalizer, effects and visua
 
 [docs/librespot-pack.md](docs/librespot-pack.md) covers the design and sign-in.
 
+[desktop/](desktop/README.md) is the same source for Alpaca on macOS, Windows and Linux: one
+program on the same librespot.
+
 ## Get it
 
 The APK is at [andamp.nl/extensions/librespot](https://andamp.nl/extensions/librespot).

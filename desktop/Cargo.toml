@@ -1,0 +1,41 @@
+[package]
+name = "alpaca-source-librespot"
+description = "A music source for Alpaca on the desktop, built on librespot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "alpaca-source-librespot"
+path = "src/main.rs"
+
+[dependencies]
+# the same versions librespot uses, so its messages are ours
+protobuf = "3.7"
+protobuf-json-mapping = "3.7"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+# the sign-in in the browser and the fetch of a cover; TLS as librespot's crates set it
+oauth2 = { version = "5.0", default-features = false, features = ["reqwest"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+] }
+
+# No audio backend: the samples go to standard output through this crate's sink.
+librespot-core = { path = "../app/third_party/librespot/core", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+] }
+librespot-playback = { path = "../app/third_party/librespot/playback", default-features = false }
+librespot-metadata = { path = "../app/third_party/librespot/metadata", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+] }
+librespot-oauth = { path = "../app/third_party/librespot/oauth", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+] }
+librespot-protocol = { path = "../app/third_party/librespot/protocol" }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "symbols"
