@@ -23,6 +23,24 @@ fn id(gid: &[u8]) -> String {
     SpotifyId::from_raw(gid).map_or(String::new(), |id| id.to_base62())
 }
 
+/// The id of an album's cover among the service's pictures: the widest picture the
+/// album has. Empty for an album with none.
+pub fn cover(album: &metadata::Album) -> String {
+    let widest = album
+        .cover_group
+        .image
+        .iter()
+        .filter(|image| !image.file_id().is_empty())
+        // the first of the widest: a later one has to be wider to take its place
+        .fold(None::<&metadata::Image>, |best, image| match best {
+            Some(best) if best.width() >= image.width() => Some(best),
+            _ => Some(image),
+        });
+    widest.map_or(String::new(), |image| {
+        FileId::from(image.file_id()).to_base16()
+    })
+}
+
 /// A track's metadata as Alpaca files it; `None` for one with no id at all.
 ///
 /// The artist is the track's first, or with none the album's. Who the album is by is
@@ -42,16 +60,6 @@ pub fn track(found: &metadata::Track) -> Option<Track> {
     let artist = found.artist.first().or(by);
     let name = |artist: Option<&metadata::Artist>| artist.map_or("", |a| a.name()).to_string();
     let (artist_name, album_artist) = (name(artist), name(by));
-    let widest = album
-        .cover_group
-        .image
-        .iter()
-        .filter(|image| !image.file_id().is_empty())
-        // the first of the widest: a later one has to be wider to take its place
-        .fold(None::<&metadata::Image>, |best, image| match best {
-            Some(best) if best.width() >= image.width() => Some(best),
-            _ => Some(image),
-        });
     Some(Track {
         id: own,
         title: found.name().to_string(),
@@ -65,9 +73,7 @@ pub fn track(found: &metadata::Track) -> Option<Track> {
         } else {
             album_artist
         },
-        cover: widest.map_or(String::new(), |image| {
-            FileId::from(image.file_id()).to_base16()
-        }),
+        cover: cover(album),
         album_id: id(album.gid()),
         artist_id: artist.map_or(String::new(), |artist| id(artist.gid())),
         artist: artist_name,

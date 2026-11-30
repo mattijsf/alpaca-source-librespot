@@ -289,6 +289,22 @@ fn albums_of(service: &dyn Service, uri: &str) -> Result<Vec<lines::Group>, Stri
     Ok(albums.collect())
 }
 
+/// The tracks of the artist at `uri`: those of its albums, then of its singles, each
+/// album's together in the album's order, and a track that is on more than one of them
+/// once. The service is asked for the artist and for its albums, a few questions
+/// whatever the artist has, where its pages would be one question an album.
+fn artist_tracks(service: &dyn Service, store: &Store, uri: &str) -> Result<Vec<String>, String> {
+    let asked = [uri.to_string()];
+    let found = service.artists(&asked)?;
+    let Some((_, artist)) = found.into_iter().find(|(at, _)| at == uri) else {
+        return Ok(Vec::new());
+    };
+    let mut tracks = album_tracks(service, store, &read::artist_albums(&artist))?;
+    let mut once = HashSet::new();
+    tracks.retain(|track| once.insert(track.clone()));
+    Ok(tracks)
+}
+
 /// A text that is the same while `ids` are the same in the same order.
 fn stamp(ids: &[String]) -> String {
     // FNV-1a over the ids, a line end after each
@@ -377,7 +393,11 @@ pub fn answer(
         "tracks" => {
             let uri = read::group_uri(about).ok_or("there is no such list")?;
             paged(store, about, page, || {
-                let held = walk(service, &uri, MOST_PAGES)?;
+                let held = if uri.starts_with(ARTIST) {
+                    artist_tracks(service, store, &uri)?
+                } else {
+                    walk(service, &uri, MOST_PAGES)?
+                };
                 Ok(lines(named(service, store, &held)?))
             })
         }
@@ -774,6 +794,27 @@ mod tests {
         assert!(answer(&service, &store, "albums", "album:a0", 0).is_err());
         // the listener's own albums are Alpaca's to group from the tracks
         assert_eq!(answer(&service, &store, "albums", "", 0).unwrap(), "");
+    }
+
+    #[test]
+    fn an_artists_tracks_are_those_of_its_albums_and_no_page_is_asked_for() {
+        let store = scratch("artist-tracks");
+        let service = following(&["The Band"]);
+        let said = answer(&service, &store, "tracks", "artist:a0", 0).unwrap();
+        // the album's tracks, then the single's, each once
+        let ids = ids(&said);
+        assert!(ids.len() >= 2, "{ids:?}");
+        let once: HashSet<&String> = ids.iter().collect();
+        assert_eq!(once.len(), ids.len());
+        // the artist, its albums in one question, and the tracks' names
+        assert_eq!(service.asked("artists"), 1);
+        assert_eq!(service.asked("albums"), 1);
+        assert_eq!(service.asked("context") + service.asked("page"), 0);
+        // an artist the service does not know has none
+        assert_eq!(
+            answer(&service, &store, "tracks", "artist:zz", 0).unwrap(),
+            ""
+        );
     }
 
     #[test]
