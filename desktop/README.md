@@ -44,10 +44,18 @@ readable by you alone (modes 0700 and 0600).
 | `library/known.txt` | every track named so far, so its metadata is asked for once |
 | `library/albums.txt` | which tracks each saved album has, so an album is asked about once |
 | `library/liked.txt` | the ids of the tracks you have as last read: liked songs, then saved albums |
+| `library/mark.txt` | the service's mark of when they were read, to ask whether anything changed since |
 | `library/shown/` | the last answer to each question, which its later pages are cut from |
 
 A library of tens of thousands of tracks is one session for its first page and none for
-the rest. Sound opens a session for each track, and is asked for at 320 kbps where the
+the rest. The stamp is one request while nothing changed. Metadata is kept every 2,000
+tracks, so a first listing that is stopped goes on from there.
+
+With 60,000 liked songs and 3,000 saved albums the first listing is about 525 requests
+(210 for what is saved, 15 for the albums, 300 for the tracks) and 1.1 s of the program's
+own work; a later page is 3 ms. Those figures are from
+`cargo test --release a_large_library -- --ignored --nocapture`, with the service's
+answers made up. Sound opens a session for each track, and is asked for at 320 kbps where the
 track has it.
 
 ## Build

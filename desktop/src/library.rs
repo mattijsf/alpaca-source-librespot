@@ -10,20 +10,21 @@
 //!
 //! - every track ever named, by its id, so a track's metadata is asked for once;
 //! - which tracks an album has, so a saved album is asked about once;
-//! - the ids of the tracks the listener has, for the two minutes between Alpaca asking
-//!   for the stamp and asking for the tracks;
+//! - the ids of the tracks the listener has, with the service's mark of when they were
+//!   read: the stamp is then one question, whether anything changed since;
 //! - the whole of the last answer to a question, which its later pages are cut from
 //!   with nothing asked of the service.
 //!
 //! So a library of tens of thousands of tracks is one session for its first page and
-//! none for the rest.
+//! none for the rest, and what a first listing fetched before it was stopped is not
+//! fetched again.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::lines::{self, Track};
 use crate::read::{self, ALBUM, TRACK};
-use crate::service::Service;
+use crate::service::{Saved, Service};
 use crate::store::Store;
 
 /// How many tracks or groups a page of an answer holds.
@@ -42,6 +43,10 @@ const KNOWN: &str = "library/known.txt";
 /// The ids of the tracks the listener has, a line each: the liked songs, then the tracks
 /// of the saved albums.
 const LIKED: &str = "library/liked.txt";
+/// The service's mark of when those were read.
+const MARK: &str = "library/mark.txt";
+/// How many batches of metadata are asked for between two times the tracks are kept.
+const KEPT_EVERY: usize = 10;
 /// Each album asked about so far, a line each: its id, then its tracks' ids.
 const ALBUMS: &str = "library/albums.txt";
 
@@ -95,7 +100,17 @@ pub fn named(service: &dyn Service, store: &Store, uris: &[String]) -> Result<Ve
         .filter(|uri| !known.contains_key(&id(uri)) && asked.insert(uri.as_str()))
         .cloned()
         .collect();
-    for batch in missing.chunks(BATCH) {
+    let keep = |known: &HashMap<String, Track>| {
+        let mut kept: Vec<&Track> = known.values().collect();
+        kept.sort_by(|a, b| a.id.cmp(&b.id));
+        let lines: Vec<String> = kept.into_iter().map(Track::kept).collect();
+        store.keep(KNOWN, (lines.join("\n") + "\n").as_bytes())
+    };
+    for (at, batch) in missing.chunks(BATCH).enumerate() {
+        // kept on the way, so a long listing that is stopped goes on from there
+        if at > 0 && at % KEPT_EVERY == 0 {
+            keep(&known)?;
+        }
         for (uri, found) in service.tracks(batch)? {
             let read = read::track(&found).map(|track| Track {
                 id: id(&uri),
@@ -107,10 +122,7 @@ pub fn named(service: &dyn Service, store: &Store, uris: &[String]) -> Result<Ve
         }
     }
     if !missing.is_empty() {
-        let mut kept: Vec<&Track> = known.values().collect();
-        kept.sort_by(|a, b| a.id.cmp(&b.id));
-        let lines: Vec<String> = kept.into_iter().map(Track::kept).collect();
-        store.keep(KNOWN, (lines.join("\n") + "\n").as_bytes())?;
+        keep(&known)?;
     }
     let tracks = uris.iter().filter_map(|uri| known.get(&id(uri)).cloned());
     Ok(tracks.collect())
@@ -167,7 +179,7 @@ fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String
     if let Some(kept) = store.read(LIKED).filter(|_| young && !fresh) {
         return Ok(kept.lines().map(|id| format!("{TRACK}{id}")).collect());
     }
-    let saved = service.saved()?;
+    let Saved { uris: saved, mark } = service.saved()?;
     let albums: Vec<String> = saved
         .iter()
         .filter(|uri| uri.starts_with(ALBUM))
@@ -185,6 +197,7 @@ fn liked(service: &dyn Service, store: &Store, fresh: bool) -> Result<Vec<String
         .filter_map(|uri| uri.strip_prefix(TRACK))
         .collect();
     store.keep(LIKED, (ids.join("\n") + "\n").as_bytes())?;
+    store.keep(MARK, mark.as_bytes())?;
     Ok(liked)
 }
 
@@ -302,8 +315,23 @@ pub fn answer(
             Ok(cut(&lines(tracks), 0))
         }
         "stamp" => {
-            let liked = liked(service, store, true)?;
-            Ok(format!("{}\n", lines::stamp(&stamp(&liked))))
+            // one question where the service can say that nothing changed since the
+            // tracks were last read; all of them read again where it cannot
+            let kept = store.read(MARK).zip(store.read(LIKED));
+            let same = kept.and_then(|(mark, ids)| {
+                let next = service.unchanged(mark.trim()).ok().flatten()?;
+                let _ = store.keep(MARK, next.as_bytes());
+                Some(ids.lines().map(str::to_string).collect::<Vec<String>>())
+            });
+            let ids = match same {
+                Some(ids) => ids,
+                None => {
+                    let liked = liked(service, store, true)?;
+                    let ids = liked.iter().filter_map(|uri| uri.strip_prefix(TRACK));
+                    ids.map(str::to_string).collect()
+                }
+            };
+            Ok(format!("{}\n", lines::stamp(&stamp(&ids))))
         }
         // albums and artists are Alpaca's to group from the tracks
         _ => Ok(String::new()),
@@ -335,6 +363,8 @@ mod tests {
         saved: Vec<String>,
         /// Tracks and albums the service says nothing of.
         silent: Vec<String>,
+        /// The how-manieth question for tracks fails; none while 0.
+        fails_at: std::cell::Cell<usize>,
         asked: RefCell<Vec<String>>,
     }
 
@@ -399,6 +429,9 @@ mod tests {
             self.asked
                 .borrow_mut()
                 .push(format!("tracks {}", uris.len()));
+            if self.asked("tracks") == self.fails_at.get() {
+                return Err("the service is away".into());
+            }
             let said = uris.iter().filter(|uri| !self.silent.contains(uri));
             let tracks = said.map(|uri| {
                 let id = uri.strip_prefix(TRACK).unwrap();
@@ -440,9 +473,19 @@ mod tests {
             Ok(albums.collect())
         }
 
-        fn saved(&self) -> Result<Vec<String>, String> {
+        fn saved(&self) -> Result<Saved, String> {
             self.asked.borrow_mut().push("saved".into());
-            Ok(self.saved.clone())
+            // the mark is how much was saved: saved more or less, it is another
+            Ok(Saved {
+                uris: self.saved.clone(),
+                mark: self.saved.len().to_string(),
+            })
+        }
+
+        fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
+            self.asked.borrow_mut().push("changed?".into());
+            let same = mark == self.saved.len().to_string();
+            Ok(same.then(|| mark.to_string()))
         }
 
         fn rootlist(&self) -> Result<SelectedListContent, String> {
@@ -499,10 +542,11 @@ mod tests {
         let before = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(before.starts_with("stamp\t5-"), "{before}");
         assert_eq!(answer(&service, &store, "stamp", "", 0).unwrap(), before);
-        // the stamp looks at the service each time; the listing after it does not again
-        assert_eq!(service.asked("saved"), 2);
+        // the second stamp is one question, whether anything changed; and the listing
+        // after a stamp does not look again
+        assert_eq!((service.asked("saved"), service.asked("changed?")), (1, 1));
         answer(&service, &store, "tracks", "", 0).unwrap();
-        assert_eq!(service.asked("saved"), 2);
+        assert_eq!(service.asked.borrow().len(), 3);
         let more = Recorded::default().liking("s", 6);
         assert_ne!(answer(&more, &store, "stamp", "", 0).unwrap(), before);
         // and the track that came is all that is asked for
@@ -610,12 +654,74 @@ mod tests {
         assert_eq!(service.asked("albums"), 1);
         let before = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(before.starts_with("stamp\t4-"));
-        // the album that is known is not asked about again; the silent one is
-        assert_eq!(*service.asked.borrow().last().unwrap(), "albums 1");
-        // an album saved more is another stamp
+        assert_eq!(*service.asked.borrow().last().unwrap(), "changed?");
+        // an album saved more is another stamp; the album that is known is not asked
+        // about again, the silent one is
         service.saved.push(format!("{ALBUM}albumX"));
         let after = answer(&service, &store, "stamp", "", 0).unwrap();
         assert!(after.starts_with("stamp\t6-") && after != before);
+        assert_eq!(*service.asked.borrow().last().unwrap(), "albums 2");
+    }
+
+    #[test]
+    fn a_long_listing_that_is_stopped_goes_on_from_what_it_kept() {
+        let store = scratch("stopped");
+        let service = Recorded::default().liking("s", 2500);
+        // the service goes away at the twelfth batch of 200
+        service.fails_at.set(12);
+        assert_eq!(
+            answer(&service, &store, "tracks", "", 0),
+            Err("the service is away".into())
+        );
+        assert!(kept(&store, "s1999").is_some() && kept(&store, "s2000").is_none());
+        // the next try asks for the 500 it has not got
+        service.fails_at.set(0);
+        let before = service.asked("tracks");
+        let all = answer(&service, &store, "tracks", "", 0).unwrap();
+        assert_eq!(ids(&all).len(), 500);
+        assert_eq!(service.asked("tracks") - before, 3);
+        assert_eq!(
+            ids(&answer(&service, &store, "tracks", "", 4).unwrap()).len(),
+            500
+        );
+    }
+
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn a_large_library_is_timed() {
+        let store = scratch("large");
+        let mut service = Recorded::default().liking("s", 60_000);
+        service
+            .saved
+            .extend((0..3000).map(|n| format!("{ALBUM}album{n}")));
+        let timed = |what: &str, about: &str, page: usize| {
+            let from = std::time::Instant::now();
+            let answer = answer(&service, &store, what, about, page).unwrap();
+            println!(
+                "{what} page {page}: {:?}, {} lines",
+                from.elapsed(),
+                answer.lines().count()
+            );
+        };
+        timed("tracks", "", 0);
+        timed("tracks", "", 100);
+        timed("stamp", "", 0);
+        timed("tracks", "", 0);
+        let from = std::time::Instant::now();
+        let _ = kept(&store, "s59999");
+        println!("one kept track looked up: {:?}", from.elapsed());
+        for name in [KNOWN, LIKED, ALBUMS] {
+            println!(
+                "{name}: {} bytes",
+                std::fs::metadata(store.file(name)).unwrap().len()
+            );
+        }
+        println!(
+            "asked: saved {}, tracks {}, albums {}",
+            service.asked("saved"),
+            service.asked("tracks"),
+            service.asked("albums")
+        );
     }
 
     #[test]

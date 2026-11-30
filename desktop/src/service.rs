@@ -23,7 +23,7 @@ use librespot_protocol::metadata;
 use librespot_protocol::playlist4_external::SelectedListContent;
 use protobuf::{EnumOrUnknown, Message};
 
-use crate::collection2v2::{PageRequest, PageResponse};
+use crate::collection2v2::{DeltaRequest, DeltaResponse, PageRequest, PageResponse};
 use protobuf_json_mapping::ParseOptions;
 use tokio::runtime::Runtime;
 
@@ -54,6 +54,7 @@ const SAVED_PAGES: usize = 400;
 /// it is asked for, and the kind of its messages.
 const SAVED_SET: &str = "collection";
 const SAVED_AT: &str = "/collection/v2/paging";
+const CHANGED_AT: &str = "/collection/v2/delta";
 const SAVED_KIND: &str = "application/vnd.collection-v2.spotify.proto";
 
 /// What to tell a listener who is not signed in.
@@ -74,9 +75,22 @@ pub trait Service {
     fn albums(&self, uris: &[String]) -> Result<Vec<(String, metadata::Album)>, String>;
     /// The listener's playlists and folders, all of them.
     fn rootlist(&self) -> Result<SelectedListContent, String>;
-    /// The addresses of all the listener saved to their library: liked songs and whole
-    /// albums.
-    fn saved(&self) -> Result<Vec<String>, String>;
+    /// All the listener saved to their library: liked songs and whole albums.
+    fn saved(&self) -> Result<Saved, String>;
+    /// Whether what the listener saved is as it was when the service gave `mark`: the
+    /// mark to keep from now on when it is, `None` when it changed or the service cannot
+    /// tell from that mark.
+    fn unchanged(&self, mark: &str) -> Result<Option<String>, String>;
+}
+
+/// What the listener saved to their library.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Saved {
+    /// The addresses of the tracks and the albums.
+    pub uris: Vec<String>,
+    /// The service's mark of the moment they were read, to ask later whether anything
+    /// changed since.
+    pub mark: String,
 }
 
 /// The service over a librespot session.
@@ -216,6 +230,17 @@ impl Live {
         }
     }
 
+    /// The answer to a question about the listener's collection, put to `at` as `body`.
+    fn collection(&self, at: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+        let kind = http::HeaderValue::from_static(SAVED_KIND);
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::CONTENT_TYPE, kind.clone());
+        headers.insert(http::header::ACCEPT, kind);
+        let spclient = self.session.spclient();
+        let asking = spclient.request(&http::Method::POST, at, Some(headers), Some(body));
+        Ok(self.ask(asking)?.to_vec())
+    }
+
     /// What is known of the things of `kind` at `uris`: for each one the service answers
     /// for, the address it answers under and what it says.
     fn metadata<M: Message>(
@@ -277,13 +302,9 @@ impl Service for Live {
         self.metadata(ExtensionKind::ALBUM_V4, uris)
     }
 
-    fn saved(&self) -> Result<Vec<String>, String> {
-        let kind = http::HeaderValue::from_static(SAVED_KIND);
-        let mut headers = http::HeaderMap::new();
-        headers.insert(http::header::CONTENT_TYPE, kind.clone());
-        headers.insert(http::header::ACCEPT, kind);
-        let (mut saved, mut token) = (Vec::new(), String::new());
-        for _ in 0..SAVED_PAGES {
+    fn saved(&self) -> Result<Saved, String> {
+        let (mut saved, mut token) = (Saved::default(), String::new());
+        for page in 0..SAVED_PAGES {
             let asked = PageRequest {
                 username: self.session.username(),
                 set: SAVED_SET.to_string(),
@@ -294,22 +315,37 @@ impl Service for Live {
             let body = asked
                 .write_to_bytes()
                 .map_err(|e| format!("could not ask for what is saved: {e}"))?;
-            let asking = self.session.spclient().request(
-                &http::Method::POST,
-                SAVED_AT,
-                Some(headers.clone()),
-                Some(&body),
-            );
-            let page = PageResponse::parse_from_bytes(&self.ask(asking)?)
+            let got = PageResponse::parse_from_bytes(&self.collection(SAVED_AT, &body)?)
                 .map_err(|e| format!("what is saved could not be read: {e}"))?;
-            let there = page.items.into_iter().filter(|item| !item.is_removed);
-            saved.extend(there.map(|item| item.uri));
-            token = page.next_page_token;
+            // the mark of the first page: what changes while the rest is read counts as
+            // changed since
+            if page == 0 {
+                saved.mark = got.sync_token;
+            }
+            let there = got.items.into_iter().filter(|item| !item.is_removed);
+            saved.uris.extend(there.map(|item| item.uri));
+            token = got.next_page_token;
             if token.is_empty() {
                 break;
             }
         }
         Ok(saved)
+    }
+
+    fn unchanged(&self, mark: &str) -> Result<Option<String>, String> {
+        let asked = DeltaRequest {
+            username: self.session.username(),
+            set: SAVED_SET.to_string(),
+            last_sync_token: mark.to_string(),
+            ..DeltaRequest::default()
+        };
+        let body = asked
+            .write_to_bytes()
+            .map_err(|e| format!("could not ask what changed: {e}"))?;
+        let got = DeltaResponse::parse_from_bytes(&self.collection(CHANGED_AT, &body)?)
+            .map_err(|e| format!("what changed could not be read: {e}"))?;
+        let same = got.delta_update_possible && got.items.is_empty();
+        Ok(same.then_some(got.sync_token))
     }
 
     fn rootlist(&self) -> Result<SelectedListContent, String> {
