@@ -11,3 +11,6 @@ captures/
 keystore.properties
 *.jks
 *.keystore
+
+# the desktop program's build
+desktop/target/
