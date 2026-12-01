@@ -82,6 +82,10 @@ impl Service for Later<'_> {
         self.live()?.page(url)
     }
 
+    fn made_up(&self, url: &str) -> Result<Context, String> {
+        self.live()?.made_up(url)
+    }
+
     fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String> {
         self.live()?.tracks(uris)
     }

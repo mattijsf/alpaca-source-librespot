@@ -35,6 +35,8 @@ pub const PAGE: usize = 500;
 const BATCH: usize = 200;
 /// How many pages of a context are read at most.
 const MOST_PAGES: usize = 500;
+/// How many pages are read of a list the service makes up as it is asked: it has no end.
+const MADE_UP_PAGES: usize = 6;
 /// How many tracks a search gives.
 const FOUND: usize = 100;
 /// How long the liked songs' ids are taken as they were last read.
@@ -57,12 +59,18 @@ const ARTISTS: &str = "library/artists.txt";
 const ARTISTS_MARK: &str = "library/artists-mark.txt";
 
 /// The tracks `uri` holds, in its order with repeats kept: its pages are read one after
-/// the other, `most` at most. A page already read is not read again.
+/// the other, `most` at most. A page already read is not read again. A list the service
+/// makes up as it is asked gives what it makes up now, its first pages.
 ///
 /// # Errors
 /// A page that cannot be read fails the whole: half a list is not given as the list.
 pub fn walk(service: &dyn Service, uri: &str, most: usize) -> Result<Vec<String>, String> {
-    let context = service.context(uri)?;
+    let mut context = service.context(uri)?;
+    let mut most = most;
+    if let Some(url) = read::made_up(&context).map(str::to_string) {
+        context = service.made_up(&url)?;
+        most = most.min(MADE_UP_PAGES);
+    }
     let mut tracks = Vec::new();
     let mut read_at: HashSet<String> = HashSet::new();
     let mut pages = 0;
@@ -563,6 +571,12 @@ mod tests {
             protobuf_json_mapping::parse_from_str::<Context>(json).map_err(|e| e.to_string())
         }
 
+        fn made_up(&self, url: &str) -> Result<Context, String> {
+            self.asked.borrow_mut().push(format!("made up {url}"));
+            let json = self.contexts.get(url).ok_or("no such list")?;
+            protobuf_json_mapping::parse_from_str::<Context>(json).map_err(|e| e.to_string())
+        }
+
         fn page(&self, url: &str) -> Result<ContextPage, String> {
             self.asked.borrow_mut().push(format!("page {url}"));
             let json = self.pages.get(url).ok_or("the page is gone")?;
@@ -815,6 +829,34 @@ mod tests {
             answer(&service, &store, "tracks", "artist:zz", 0).unwrap(),
             ""
         );
+    }
+
+    #[test]
+    fn a_list_the_service_makes_up_gives_what_it_makes_up_now() {
+        let store = scratch("made-up");
+        // the list holds no tracks and says where it is made up: there, two tracks a
+        // page, page after page
+        let mut service = Recorded::default().holding("hm://made/up", "m", 60, 2);
+        service.contexts.insert(
+            "spotify:playlist:dj".into(),
+            r#"{"metadata": {"lexicon_context_url": "hm://made/up"}, "pages": [{}]}"#.into(),
+        );
+        let list = answer(&service, &store, "tracks", "playlist:dj", 0).unwrap();
+        // its first pages: it would go on
+        assert_eq!(ids(&list).len(), 2 * MADE_UP_PAGES);
+        assert_eq!(ids(&list)[..3], ["m0", "m1", "m2"]);
+        assert_eq!(service.asked("made up"), 1);
+        // a list that holds tracks is read as it is, whatever it says of itself
+        service.contexts.insert(
+            "spotify:playlist:day".into(),
+            format!(
+                r#"{{"metadata": {{"lexicon_context_url": "hm://made/up"}},
+                "pages": [{{"tracks": [{{"uri": "{TRACK}d"}}]}}]}}"#
+            ),
+        );
+        let list = answer(&service, &store, "tracks", "playlist:day", 0).unwrap();
+        assert_eq!(ids(&list), ["d"]);
+        assert_eq!(service.asked("made up"), 1);
     }
 
     #[test]
