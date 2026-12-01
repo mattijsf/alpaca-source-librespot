@@ -70,6 +70,9 @@ pub trait Service {
     fn context(&self, uri: &str) -> Result<Context, String>;
     /// The page of a context at `url`.
     fn page(&self, url: &str) -> Result<ContextPage, String>;
+    /// The context at `url`: one the service makes up when it is asked, which a list
+    /// names where it holds no tracks itself ([`crate::read::made_up`]).
+    fn made_up(&self, url: &str) -> Result<Context, String>;
     /// What is known of the tracks at `uris`: for each one the service answers for, the
     /// address it answers under and the track. It may leave some out.
     fn tracks(&self, uris: &[String]) -> Result<Vec<(String, metadata::Track)>, String>;
@@ -285,6 +288,17 @@ impl Service for Live {
 
     fn context(&self, uri: &str) -> Result<Context, String> {
         self.ask(self.session.spclient().get_context(uri))
+    }
+
+    fn made_up(&self, url: &str) -> Result<Context, String> {
+        let bytes = self.ask(self.session.spclient().get_next_page(url))?;
+        let json = std::str::from_utf8(&bytes).map_err(|_| "the service's list is not text")?;
+        let options = ParseOptions {
+            ignore_unknown_fields: true,
+            ..ParseOptions::default()
+        };
+        protobuf_json_mapping::parse_from_str_with_options::<Context>(json, &options)
+            .map_err(|e| format!("the service's list could not be read: {e}"))
     }
 
     fn page(&self, url: &str) -> Result<ContextPage, String> {

@@ -14,6 +14,8 @@ use crate::lines::{Group, Track};
 
 /// What a track's address starts with.
 pub const TRACK: &str = "spotify:track:";
+/// What a context says of itself under this name: where the list it makes up is asked for.
+const MADE_UP_AT: &str = "lexicon_context_url";
 /// What a playlist's address starts with.
 const PLAYLIST: &str = "spotify:playlist:";
 
@@ -142,6 +144,17 @@ pub fn page(page: &ContextPage) -> (Vec<String>, Vec<String>) {
 /// The pages a context came with.
 pub fn pages(context: &Context) -> &[ContextPage] {
     &context.pages
+}
+
+/// Where the tracks of a context come from that names none itself: a list the service
+/// makes up as it is asked, and goes on making up page after page, says so in what it
+/// says of itself. `None` for a context with tracks, or with pages to read.
+pub fn made_up(context: &Context) -> Option<&str> {
+    let empty = |page: &ContextPage| {
+        page.tracks.is_empty() && page.page_url().is_empty() && page.next_page_url().is_empty()
+    };
+    let url = context.metadata.get(MADE_UP_AT)?;
+    (context.pages.iter().all(empty) && !url.is_empty()).then_some(url.as_str())
 }
 
 /// Whether `uri` is a track's address: `spotify:track:` and an id of letters and digits.

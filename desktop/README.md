@@ -12,7 +12,7 @@ reads its answers from standard output:
 | `ask playlists "" <page>` | your playlists |
 | `ask artists "" <page>` | the artists you follow |
 | `ask albums <artist> <page>` | an artist's albums, then its singles |
-| `ask tracks <group> <page>` | the tracks of a playlist, an album or an artist |
+| `ask tracks <group> <page>` | the tracks of a playlist, an album or an artist; of a list the service makes up as it goes, what it makes up now |
 | `ask search <words> 0` | up to 100 tracks, and the albums and artists among them |
 | `ask track <id> 0` | one track |
 | `ask stamp "" 0` | a text that changes when your liked songs, saved albums or followed artists do |
