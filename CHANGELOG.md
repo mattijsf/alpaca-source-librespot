@@ -2,6 +2,14 @@
 
 What changed for users of this source, newest first.
 
+## [0.8.1](https://github.com/mattijsf/andamp-source-librespot/compare/v0.8.0...v0.8.1) (2026-12-02)
+
+
+### Changed
+
+* the launcher icon is the source's mark with the cog, without the old ring ([#12](https://github.com/mattijsf/andamp-source-librespot/issues/12)) ([8c3b3a8](https://github.com/mattijsf/andamp-source-librespot/commit/8c3b3a829369cf3bf292ad23d78c41c7c46d8f6a))
+* the launcher icon sits on the player's green plate ([#21](https://github.com/mattijsf/andamp-source-librespot/issues/21)) ([49a5f20](https://github.com/mattijsf/andamp-source-librespot/commit/49a5f20f5160ef55efee6be318ddc0b56a1b1985))
+
 ## [0.8.0](https://github.com/mattijsf/andamp-source-librespot/compare/v0.7.0...v0.8.0) (2026-10-19)
 
 
