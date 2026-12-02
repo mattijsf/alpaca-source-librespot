@@ -38,6 +38,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "alpaca-source-librespot"
 version = "0.1.0"
 dependencies = [
+ "alpaca-sources",
  "http",
  "librespot-core",
  "librespot-metadata",
@@ -51,6 +52,11 @@ dependencies = [
  "reqwest",
  "tokio",
 ]
+
+[[package]]
+name = "alpaca-sources"
+version = "0.1.0"
+source = "git+https://github.com/mattijsf/alpaca-sources?rev=35ea3f72549f9b1786769e76157e487a1c1a0f92#35ea3f72549f9b1786769e76157e487a1c1a0f92"
 
 [[package]]
 name = "android_system_properties"

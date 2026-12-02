@@ -11,12 +11,15 @@
 //! Where no port on this computer can be listened on for the browser's way back, the
 //! sign-in is by a code the listener types on the service's page instead.
 //!
-//! While a sign-in runs, Alpaca is told on standard output what page to open and what to
-//! tell the listener, and ends this program when the listener gives up.
+//! While a sign-in runs, Alpaca is told what page to open and what to tell the listener
+//! ([`Step`]), and it gives up when Alpaca says the listener did.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use alpaca_sources::Step;
 
 use librespot_core::authentication::Credentials;
 use librespot_oauth::DeviceAuthClientBuilder;
@@ -28,7 +31,6 @@ use oauth2::{
 };
 use tokio::runtime::Runtime;
 
-use crate::lines;
 use crate::service::{self, ACCOUNT, CLIENT_ID, CREDENTIAL};
 use crate::store::Store;
 
@@ -59,6 +61,10 @@ const SCOPES: [&str; 11] = [
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// How long one step with the service may take.
 const STEP_PATIENCE: Duration = Duration::from_secs(20);
+/// How often a wait looks whether the sign-in was given up.
+const LOOKED_EVERY: Duration = Duration::from_millis(50);
+/// What a sign-in that was given up says.
+const STOPPED: &str = "the sign-in was stopped";
 
 /// What the browser shows once it is back.
 const DONE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Alpaca</title>\
@@ -78,7 +84,7 @@ pub fn who(store: &Store) -> Option<String> {
 /// Forgets who was signed in and all that was fetched for them.
 pub fn sign_out(store: &Store) {
     store.forget(ACCOUNT);
-    store.forget("library");
+    store.forget(crate::library::FOLDER);
 }
 
 /// What a request from the browser says of the sign-in.
@@ -126,16 +132,24 @@ fn answer(mut browser: &TcpStream, status: &str, page: &str) {
 }
 
 /// Waits on `listener` for the browser to come back with the code of the sign-in that
-/// was started with `state`, for `patience` at most. Other requests are answered and
-/// passed over.
-fn code(listener: &TcpListener, state: &str, patience: Duration) -> Result<String, String> {
+/// was started with `state`, for `patience` at most and until `stop` is set. Other
+/// requests are answered and passed over.
+fn code(
+    listener: &TcpListener,
+    state: &str,
+    patience: Duration,
+    stop: &AtomicBool,
+) -> Result<String, String> {
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("could not wait for the browser: {e}"))?;
     let until = Instant::now() + patience;
     while Instant::now() < until {
+        if stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         let Ok((browser, _)) = listener.accept() else {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(LOOKED_EVERY);
             continue;
         };
         let _ = browser.set_nonblocking(false);
@@ -209,7 +223,11 @@ fn browser(port: u16) -> Result<Browser, String> {
 
 /// A token from a sign-in in the browser that comes back to this computer. `None` when
 /// no port could be listened on.
-fn by_browser(runtime: &Runtime, out: &mut dyn Write) -> Result<Option<String>, String> {
+fn by_browser(
+    runtime: &Runtime,
+    stop: &AtomicBool,
+    told: &mut dyn FnMut(Step),
+) -> Result<Option<String>, String> {
     let bound = PORTS.iter().find_map(|port| {
         let listener = TcpListener::bind(("127.0.0.1", *port)).ok()?;
         Some((listener, *port))
@@ -218,18 +236,21 @@ fn by_browser(runtime: &Runtime, out: &mut dyn Write) -> Result<Option<String>, 
         return Ok(None);
     };
     let sign_in = browser(port)?;
-    say(out, &lines::open(&sign_in.page));
-    say(
-        out,
-        &lines::say("Waiting for you on the page that opened in the browser"),
-    );
-    let code = code(&listener, &sign_in.state, PATIENCE)?;
-    say(out, &lines::say("Signing in…"));
+    told(Step::Open(sign_in.page));
+    told(Step::Say(
+        "Waiting for you on the page that opened in the browser".into(),
+    ));
+    let code = code(&listener, &sign_in.state, PATIENCE, stop)?;
+    told(Step::Say("Signing in…".into()));
     (sign_in.exchange)(runtime, code).map(Some)
 }
 
 /// A token from a sign-in by a code the listener types on the service's page.
-fn by_code(runtime: &Runtime, out: &mut dyn Write) -> Result<String, String> {
+fn by_code(
+    runtime: &Runtime,
+    stop: &AtomicBool,
+    told: &mut dyn FnMut(Step),
+) -> Result<String, String> {
     let wrong = |why: &dyn std::fmt::Display| format!("could not start the sign-in: {why}");
     let client = DeviceAuthClientBuilder::new(CLIENT_ID, SCOPES.to_vec())
         .build()
@@ -242,41 +263,52 @@ fn by_code(runtime: &Runtime, out: &mut dyn Write) -> Result<String, String> {
         Ok(Err(why)) => return Err(wrong(&why)),
         Err(_) => return Err(wrong(&"the service did not answer in time")),
     };
-    say(out, &lines::open(pending.url()));
-    let type_it = format!(
+    told(Step::Open(pending.url().to_string()));
+    told(Step::Say(format!(
         "Type {} on the page that opened in the browser",
         pending.user_code()
-    );
-    say(out, &lines::say(&type_it));
-    let polled = runtime.block_on(client.poll_for_token_async(&pending));
+    )));
+    let mut polling = std::pin::pin!(client.poll_for_token_async(&pending));
+    let polled = runtime.block_on(async {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let waited = tokio::time::timeout(LOOKED_EVERY, polling.as_mut()).await;
+            if let Ok(polled) = waited {
+                return Some(polled);
+            }
+        }
+    });
+    let polled = polled.ok_or(STOPPED)?;
     let token = polled.map_err(|why| format!("the sign-in did not complete: {why}"))?;
     Ok(token.access_token)
 }
 
-/// Writes one line for Alpaca, at once.
-fn say(out: &mut dyn Write, line: &str) {
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
-}
-
-/// Signs the listener in: tells Alpaca on `out` what page to open and what to say, waits
-/// for the listener, and keeps the credential the service gives. With `typed` the
-/// sign-in is by a code typed on the service's page, also where the browser could come
-/// back to this computer: for a listener whose browser is on another device.
+/// Signs the listener in: tells Alpaca what page to open and what to say (`told`), waits
+/// for the listener until `stop` is set, and keeps the credential the service gives.
+/// With `typed` the sign-in is by a code typed on the service's page, also where the
+/// browser could come back to this computer: for a listener whose browser is on another
+/// device.
 ///
 /// # Errors
 /// Says why nobody was signed in, in words for the listener. An account that cannot
 /// play is not kept.
-pub fn sign_in(store: &Store, out: &mut dyn Write, typed: bool) -> Result<(), String> {
-    let runtime = service::runtime()?;
+pub fn sign_in(
+    store: &Store,
+    runtime: &Runtime,
+    stop: &AtomicBool,
+    told: &mut dyn FnMut(Step),
+    typed: bool,
+) -> Result<(), String> {
     let through_browser = if typed {
         None
     } else {
-        by_browser(&runtime, out)?
+        by_browser(runtime, stop, told)?
     };
     let token = match through_browser {
         Some(token) => token,
-        None => by_code(&runtime, out)?,
+        None => by_code(runtime, stop, told)?,
     };
     // the folder is made here, for the listener alone, before librespot writes into it
     store.make(ACCOUNT)?;
@@ -302,8 +334,6 @@ pub fn sign_in(store: &Store, out: &mut dyn Write, typed: bool) -> Result<(), St
     if who(store).is_none() {
         return Err("the sign-in could not be kept on this computer".into());
     }
-    // what was fetched for whoever was signed in before is not this listener's
-    store.forget("library");
     Ok(())
 }
 
@@ -354,7 +384,12 @@ mod tests {
             let done = asked(port, "/login?code=the-code&state=s1");
             (icon, done)
         });
-        let code = code(&listener, "s1", Duration::from_secs(10));
+        let code = code(
+            &listener,
+            "s1",
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        );
         assert_eq!(code, Ok("the-code".into()));
         let (icon, done) = browser.join().unwrap();
         assert!(icon.starts_with("HTTP/1.1 404"));
@@ -369,7 +404,22 @@ mod tests {
 
     fn code_of_nobody() -> Result<String, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        code(&listener, "s1", Duration::from_millis(120))
+        code(
+            &listener,
+            "s1",
+            Duration::from_millis(120),
+            &AtomicBool::new(false),
+        )
+    }
+
+    #[test]
+    fn a_sign_in_that_is_given_up_stops_waiting_for_the_browser() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stop = AtomicBool::new(true);
+        let started = Instant::now();
+        let stopped = code(&listener, "s1", Duration::from_secs(10), &stop);
+        assert_eq!(stopped, Err(STOPPED.into()));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
@@ -378,7 +428,12 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let browser =
             std::thread::spawn(move || asked(port, "/login?error=access_denied&state=s1"));
-        let refused = code(&listener, "s1", Duration::from_secs(10));
+        let refused = code(
+            &listener,
+            "s1",
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        );
         assert!(refused.unwrap_err().contains("not allowed"));
         assert!(browser.join().unwrap().contains("Not signed in"));
     }

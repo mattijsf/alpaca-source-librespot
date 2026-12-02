@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the listener can set of this source from Alpaca: the quality tracks are played
-//! in. Alpaca asks what there is to set (`settings`), shows it under the source in its
-//! Preferences, and says what the listener picked (`set <id> <value>`). What was set is
-//! kept in the store, a line for each setting: its id, a tab, its value.
+//! in. Alpaca asks what there is to set, shows it under the source in its Preferences,
+//! and says what the listener picked. What was set is kept in the store, a line for each
+//! setting: its id, a tab, its value.
+
+use alpaca_sources::{Setting, Value};
 
 use crate::store::Store;
 
@@ -32,13 +34,17 @@ pub fn quality(store: &Store) -> u32 {
     set.filter(|set| QUALITIES.contains(set)).unwrap_or(BEST)
 }
 
-/// What there is to set, as Alpaca reads it: a line for each setting.
-pub fn lines(store: &Store) -> String {
-    let options = QUALITIES.map(|rate| format!("{rate}={rate} kbit/s"));
-    let now = quality(store).to_string();
-    let mut parts = vec!["setting", QUALITY, QUALITY_NAME, "choice", now.as_str()];
-    parts.extend(options.iter().map(String::as_str));
-    parts.join("\t") + "\n"
+/// What there is to set, each with the value it has.
+pub fn all(store: &Store) -> Vec<Setting> {
+    let options = QUALITIES.map(|rate| (rate.to_string(), format!("{rate} kbit/s")));
+    vec![Setting {
+        id: QUALITY.into(),
+        label: QUALITY_NAME.into(),
+        value: Value::Choice {
+            value: quality(store).to_string(),
+            options: options.to_vec(),
+        },
+    }]
 }
 
 /// Sets the setting `id` to `value` and keeps it.
@@ -71,12 +77,12 @@ mod tests {
         let store = scratch("quality");
         assert_eq!(quality(&store), 320);
         assert_eq!(
-            lines(&store),
+            all(&store)[0].line(),
             "setting\tquality\tQuality\tchoice\t320\t96=96 kbit/s\t160=160 kbit/s\t320=320 kbit/s\n"
         );
         set(&store, "quality", "160").unwrap();
         assert_eq!(quality(&store), 160);
-        assert!(lines(&store).starts_with("setting\tquality\tQuality\tchoice\t160\t"));
+        assert_eq!(all(&store)[0].value.spelled(), "160");
         // what it does not take it says, and what was set stays
         assert_eq!(
             set(&store, "quality", "128"),

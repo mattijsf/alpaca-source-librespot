@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What this program asks of the streaming service ([`Service`]), and the one that asks
+//! What this source asks of the streaming service ([`Service`]), and the one that asks
 //! it for real over a librespot session ([`Live`]). The library is worked out against
 //! the trait, so the tests answer from recorded answers and need no account.
 //!
-//! A run of this program is one session at most: it is opened when the first question
-//! needs it, with the credential the sign-in kept, and it ends with the program.
+//! The source keeps one session: it is opened when the first question needs it, with the
+//! credential the sign-in kept, and opened again once the service drops it.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use librespot_core::authentication::Credentials;
@@ -103,8 +104,14 @@ pub struct Saved {
 
 /// The service over a librespot session.
 pub struct Live {
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
     session: Session,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.session.shutdown();
+    }
 }
 
 /// The runtime librespot's sessions run on.
@@ -189,18 +196,20 @@ pub async fn connect(
 }
 
 impl Live {
-    /// A session for whoever is signed in.
+    /// A session for whoever is signed in, on `runtime`.
     ///
     /// # Errors
     /// Says so when nobody is signed in or the service could not be reached. A sign-in
     /// the service no longer accepts is forgotten, so the listener is asked to sign in.
-    pub fn open(store: &Store) -> Result<Live, String> {
+    pub fn open(store: &Store, runtime: &Arc<Runtime>) -> Result<Live, String> {
         let credentials = credential(store).ok_or(SIGN_IN)?;
         let cache = cache(store)?;
-        let runtime = runtime()?;
         let connecting = connect(config(store), cache, credentials, false);
         match runtime.block_on(connecting) {
-            Ok(session) => Ok(Live { runtime, session }),
+            Ok(session) => Ok(Live {
+                runtime: Arc::clone(runtime),
+                session,
+            }),
             Err(Some(why)) => Err(why),
             Err(None) => {
                 store.forget(CREDENTIAL);

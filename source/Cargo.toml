@@ -1,17 +1,23 @@
 [package]
 name = "alpaca-source-librespot"
-description = "A music source for Alpaca on the desktop, built on librespot"
+description = "A music source for Alpaca, built on librespot: a crate, and a plugin for the desktop"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
 publish = false
 
+[lib]
+name = "alpaca_source_librespot"
+path = "src/lib.rs"
+
 [[bin]]
 name = "alpaca-source-librespot"
 path = "src/main.rs"
 
 [dependencies]
+# Alpaca's contract with music sources, and the plugin it is served as on the desktop
+alpaca-sources = { git = "https://github.com/mattijsf/alpaca-sources", rev = "35ea3f72549f9b1786769e76157e487a1c1a0f92" }
 # the same versions librespot uses, so its messages are ours
 protobuf = "3.7"
 protobuf-json-mapping = "3.7"

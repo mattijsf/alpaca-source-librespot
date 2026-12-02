@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The lines Alpaca reads from a source: a track, a group, a stamp, `more`, and what is
-//! said of the account. The parts of a line have tabs between them, so a tab or a line
-//! end inside a part is written as a space.
+//! The lines an answer is kept in: a track, a group, a stamp, `more`, as Alpaca's
+//! contract writes them (`alpaca_sources::Answer::read` reads them), and a track with the
+//! ids this source keeps beside it. The parts of a line have tabs between them, so a tab
+//! or a line end inside a part is written as a space.
 
 /// One track, as Alpaca files it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -66,7 +67,7 @@ impl Track {
         .join("\t")
     }
 
-    /// The track as this program keeps it between runs: its line for Alpaca, and after it
+    /// The track as this source keeps it between runs: its line for Alpaca, and after it
     /// the ids of its cover, its album and its artist.
     pub fn kept(&self) -> String {
         let ids = [&self.cover, &self.album_id, &self.artist_id].map(|id| part(id));
@@ -109,24 +110,6 @@ impl Group {
             self.kind
         )
     }
-}
-
-/// The line that says the listener is signed in as `who`, or with `None` that nobody is.
-pub fn account(who: Option<&str>) -> String {
-    match who {
-        Some(who) => format!("account\tin\t{}", part(who)),
-        None => "account\tout".to_string(),
-    }
-}
-
-/// The line that asks Alpaca to open `page` in the listener's browser.
-pub fn open(page: &str) -> String {
-    format!("open\t{}", part(page))
-}
-
-/// The line that has Alpaca tell the listener `text`.
-pub fn say(text: &str) -> String {
-    format!("say\t{}", part(text))
 }
 
 /// The line that says the source's stamp.
@@ -188,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn the_other_lines() {
+    fn a_group_and_a_stamp_are_lines_too() {
         let list = Group {
             id: "p1".into(),
             name: "Road\nTrip".into(),
@@ -196,13 +179,6 @@ mod tests {
             kind: "playlist",
         };
         assert_eq!(list.line(), "group\tp1\tRoad Trip\t12 tracks\tplaylist");
-        assert_eq!(account(Some("A Listener")), "account\tin\tA Listener");
-        assert_eq!(account(None), "account\tout");
-        assert_eq!(
-            open("https://example.org/in"),
-            "open\thttps://example.org/in"
-        );
-        assert_eq!(say("Type 1234"), "say\tType 1234");
         assert_eq!(stamp("abc"), "stamp\tabc");
     }
 }

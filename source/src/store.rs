@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The folder this program keeps things in between runs: who is signed in, and what it
+//! The folder this source keeps things in between runs: who is signed in, and what it
 //! fetched of the library. Alpaca names the folder in `ALPACA_SOURCE_DATA`; it is apart
 //! from the program's folder, so a newer copy of the program finds it as it was.
 //!
@@ -11,7 +11,12 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Numbers the files being written, so two writes of the same file at once each write
+/// a file of their own before one is moved into place.
+static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// The name in the environment of the folder Alpaca gives a source.
 pub const DATA: &str = "ALPACA_SOURCE_DATA";
@@ -73,7 +78,10 @@ impl Store {
         if let Some(folder) = file.parent() {
             make(folder).map_err(said)?;
         }
-        let part = file.with_extension("part");
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let mut part = file.clone().into_os_string();
+        part.push(format!(".{write}.part"));
+        let part = PathBuf::from(part);
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -153,12 +161,39 @@ mod tests {
         // kept again, it is what was kept last, and nothing half written stays
         store.keep("who.txt", b"Another").unwrap();
         assert_eq!(store.read("who.txt").as_deref(), Some("Another"));
-        assert!(!store.file("who.part").exists());
+        let left = std::fs::read_dir(store.folder()).unwrap();
+        let names: Vec<String> = left
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.ends_with(".part")),
+            "{names:?}"
+        );
         store.forget("library");
         assert_eq!(store.read("library/tracks.txt"), None);
         store.forget("who.txt");
         assert_eq!(store.read("who.txt"), None);
         assert_eq!(store.age("who.txt"), None);
+    }
+
+    #[test]
+    fn writes_of_one_file_at_once_each_leave_it_whole() {
+        let store = scratch("at-once");
+        let writers: Vec<_> = (0..8u8)
+            .map(|n| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let text = vec![b'a' + n; 64 * 1024];
+                    store.keep("library/known.txt", &text)
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap().unwrap();
+        }
+        let kept = store.read("library/known.txt").unwrap();
+        assert_eq!(kept.len(), 64 * 1024);
+        assert!(kept.bytes().all(|byte| byte == kept.as_bytes()[0]));
     }
 
     #[cfg(unix)]
