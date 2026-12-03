@@ -13,4 +13,4 @@ keystore.properties
 *.keystore
 
 # the desktop program's build
-desktop/target/
+source/target/

@@ -6,8 +6,8 @@
 //! album or an artist, a search, one track, and the stamp that says whether any of what
 //! the listener has changed.
 //!
-//! Alpaca starts this program anew for every question and every page, so what one run
-//! fetched the next finds in the store:
+//! What one question fetched the next finds in the store, also after the program was
+//! started again:
 //!
 //! - every track ever named, by its id, so a track's metadata is asked for once;
 //! - which tracks an album has, so a saved album is asked about once;
@@ -29,6 +29,8 @@ use crate::read::{self, ALBUM, ARTIST, TRACK};
 use crate::service::{Saved, Service, ARTISTS_SET, SAVED_SET};
 use crate::store::Store;
 
+/// The folder of the store all of this is kept in.
+pub const FOLDER: &str = "library";
 /// How many tracks or groups a page of an answer holds.
 pub const PAGE: usize = 500;
 /// How many tracks' metadata is asked for at once.

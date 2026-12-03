@@ -1,2 +1,4 @@
 name	Librespot
+kind	plugin
+api	1.1
 run	alpaca-source-librespot

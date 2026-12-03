@@ -11,8 +11,8 @@ librespot here and played by Andamp through its own equalizer, effects and visua
 
 [docs/librespot-pack.md](docs/librespot-pack.md) covers the design and sign-in.
 
-[desktop/](desktop/README.md) is the same source for Alpaca on macOS, Windows and Linux: one
-program on the same librespot.
+[source/](source/README.md) is the same source for Alpaca, in Rust on the same librespot:
+a crate, and the plugin it is served as on macOS, Windows and Linux.
 
 ## Get it
 
@@ -28,8 +28,8 @@ need a Rust toolchain on the host, 1.85 or later: the build runs `cargo test --l
 then `cargo ndk` for each ABI. `gate` does not run cargo.
 
 ```bash
-git clone https://github.com/mattijsf/andamp-source-librespot.git
-cd andamp-source-librespot
+git clone https://github.com/mattijsf/alpaca-source-librespot.git
+cd alpaca-source-librespot
 git submodule update --init --recursive
 cargo install cargo-ndk
 rustup target add aarch64-linux-android x86_64-linux-android
