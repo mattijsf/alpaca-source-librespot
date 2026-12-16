@@ -2,6 +2,19 @@
 
 What changed for users of this source, newest first.
 
+## [0.9.0](https://github.com/mattijsf/alpaca-source-librespot/compare/v0.8.0...v0.9.0) (2026-12-16)
+
+
+### New
+
+* upgrade desktop plugin to contract v1.4 and publish release archives ([fe55ab0](https://github.com/mattijsf/alpaca-source-librespot/commit/fe55ab0202bb8a9c2f103bd0530876209daa77dd))
+
+
+### Changed
+
+* the launcher icon is the source's mark with the cog, without the old ring ([#12](https://github.com/mattijsf/alpaca-source-librespot/issues/12)) ([8c3b3a8](https://github.com/mattijsf/alpaca-source-librespot/commit/8c3b3a829369cf3bf292ad23d78c41c7c46d8f6a))
+* the launcher icon sits on the player's green plate ([#21](https://github.com/mattijsf/alpaca-source-librespot/issues/21)) ([49a5f20](https://github.com/mattijsf/alpaca-source-librespot/commit/49a5f20f5160ef55efee6be318ddc0b56a1b1985))
+
 ## [0.8.0](https://github.com/mattijsf/andamp-source-librespot/compare/v0.7.0...v0.8.0) (2026-10-19)
 
 
