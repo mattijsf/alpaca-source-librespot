@@ -61,7 +61,8 @@ jobs:
         run: cargo install --locked cargo-ndk
 
       - name: Install NDK
-        run: "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358"
+        run: |
+          "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358"
 
       - name: Put the signing key in place
         env:
