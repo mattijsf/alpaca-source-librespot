@@ -1,0 +1,119 @@
+# Builds the desktop music source plugin (source/) for macOS, Linux, and Windows and
+# attaches the archives plus SHA256SUMS to a GitHub release so Alpaca Desktop can install
+# it directly via Preferences > Sources > Install from GitHub….
+#
+# Runs automatically when a release is published, or manually from the Actions tab / CLI:
+#   gh workflow run release-desktop.yml -f tag=v0.8.0
+# Leaving `tag` empty builds the current branch as workflow artifacts without uploading.
+name: Release Desktop Plugin
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach desktop archives to (empty = dry-run build of current branch)
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            bin: alpaca-source-librespot
+          - asset: macos-x86_64
+            os: macos-14
+            target: x86_64-apple-darwin
+            bin: alpaca-source-librespot
+          - asset: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin: alpaca-source-librespot
+          - asset: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: alpaca-source-librespot
+          - asset: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: alpaca-source-librespot.exe
+          - asset: windows-aarch64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bin: alpaca-source-librespot.exe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref }}
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Apply librespot patches
+        shell: bash
+        run: bash source/tools/patch.sh
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --manifest-path source/Cargo.toml --target "${{ matrix.target }}"
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p stage/librespot dist
+          cp source/source.txt stage/librespot/source.txt
+          cp "source/target/${{ matrix.target }}/release/${{ matrix.bin }}" "stage/librespot/${{ matrix.bin }}"
+          chmod 0755 "stage/librespot/${{ matrix.bin }}"
+          (cd stage && zip -r "../dist/alpaca-source-librespot-${{ matrix.asset }}.zip" librespot)
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path stage/librespot, dist | Out-Null
+          Copy-Item source/source.txt stage/librespot/source.txt
+          Copy-Item "source/target/${{ matrix.target }}/release/${{ matrix.bin }}" "stage/librespot/${{ matrix.bin }}"
+          Compress-Archive -Path stage/librespot -DestinationPath "dist/alpaca-source-librespot-${{ matrix.asset }}.zip" -Force
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ matrix.asset }}
+          path: dist/alpaca-source-librespot-${{ matrix.asset }}.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: build
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and upload to release
+        shell: bash
+        run: |
+          cd dist
+          sha256sum *.zip > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" *.zip SHA256SUMS --clobber

@@ -211,8 +211,10 @@ mod tests {
         let mut plain = Converter::new(None);
         let written = bytes(&[0.0, 0.5, -1.0, 1.0, -0.25], &mut plain);
         let read: Vec<i16> = written
-            .chunks_exact(2)
-            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| i16::from_le_bytes(pair))
             .collect();
         // full scale does not wrap round
         assert_eq!(read, [0, 16384, -32768, 32767, -8192]);

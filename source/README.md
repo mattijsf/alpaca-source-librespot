@@ -19,7 +19,8 @@ and output. One session with the service is kept for every question and every tr
 | the stamp | a text that changes when your liked songs, saved albums or followed artists do |
 | folders, genres | `unknown`: the service files tracks in neither |
 | a track's sound | from a point: 16-bit, stereo, 44,100 Hz |
-| a picture | the cover of a track's album, or of an album |
+| a picture | the cover of a track's album, or of an album; artist portraits via multi-slot artwork |
+| track detail | extended tags (label, release date, type, ISRC, copyright, credits), technical info, artwork slots, and liked status |
 | the account | who is signed in; signing in and out |
 | the settings | the quality, 96, 160 or 320 kbit/s, for the tracks played from then on |
 
@@ -86,9 +87,13 @@ tools/build-windows.sh          # for Windows on ARM from a Mac or Linux, with z
 
 ## Install
 
-Make a folder `librespot` in Alpaca's Sources folder (Preferences > Sources > Show Sources
-Folder) and put `source.txt` and the program (`target/release/alpaca-source-librespot`, on
-Windows `alpaca-source-librespot.exe`) in it. The same `source.txt` serves every system.
+In Alpaca Desktop, open **Settings > Music Sources > Install from GitHub…** and enter
+`mattijsf/alpaca-source-librespot` (or download a release `.zip` and use **Install from File…**).
+
+To install a local build manually, make a folder `librespot` in Alpaca's Sources folder
+(Settings > Music Sources > Open Folder) and put `source.txt` and the program
+(`target/release/alpaca-source-librespot`, on Windows `alpaca-source-librespot.exe`) in it.
+The same `source.txt` serves every system.
 
 ## Code
 

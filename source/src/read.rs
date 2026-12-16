@@ -4,6 +4,11 @@
 //! track, a page of a context into the tracks it names, the listener's rootlist into
 //! playlists. Every part of an answer may be missing, and what is missing is left empty.
 
+use std::collections::BTreeMap;
+
+use alpaca_sources::{
+    ArtworkRef, ArtworkRole, EditCapabilities, TechnicalInfo, TrackDetail, TrackStats, SAMPLE_RATE,
+};
 use librespot_core::{FileId, SpotifyId};
 use librespot_protocol::context::Context;
 use librespot_protocol::context_page::ContextPage;
@@ -25,22 +30,36 @@ fn id(gid: &[u8]) -> String {
     SpotifyId::from_raw(gid).map_or(String::new(), |id| id.to_base62())
 }
 
-/// The id of an album's cover among the service's pictures: the widest picture the
-/// album has. Empty for an album with none.
-pub fn cover(album: &metadata::Album) -> String {
-    let widest = album
-        .cover_group
-        .image
+/// The widest image in `images`, as `(hex file id, width, height)`.
+fn widest_image(images: &[metadata::Image]) -> Option<(String, u32, u32)> {
+    let widest = images
         .iter()
         .filter(|image| !image.file_id().is_empty())
         // the first of the widest: a later one has to be wider to take its place
         .fold(None::<&metadata::Image>, |best, image| match best {
             Some(best) if best.width() >= image.width() => Some(best),
             _ => Some(image),
-        });
-    widest.map_or(String::new(), |image| {
-        FileId::from(image.file_id()).to_base16()
-    })
+        })?;
+    let hex = FileId::from(widest.file_id()).to_base16();
+    let width = u32::try_from(widest.width()).unwrap_or(0);
+    let height = u32::try_from(widest.height()).unwrap_or(0);
+    Some((hex, width, height))
+}
+
+/// The widest cover image of an album, as `(hex file id, width, height)`.
+pub fn cover_image(album: &metadata::Album) -> Option<(String, u32, u32)> {
+    widest_image(&album.cover_group.image).or_else(|| widest_image(&album.cover))
+}
+
+/// The widest portrait image of an artist, as `(hex file id, width, height)`.
+pub fn portrait_image(artist: &metadata::Artist) -> Option<(String, u32, u32)> {
+    widest_image(&artist.portrait_group.image).or_else(|| widest_image(&artist.portrait))
+}
+
+/// The id of an album's cover among the service's pictures: the widest picture the
+/// album has. Empty for an album with none.
+pub fn cover(album: &metadata::Album) -> String {
+    cover_image(album).map_or(String::new(), |(hex, _, _)| hex)
 }
 
 /// A track's metadata as Alpaca files it; `None` for one with no id at all.
@@ -79,6 +98,150 @@ pub fn track(found: &metadata::Track) -> Option<Track> {
         album_id: id(album.gid()),
         artist_id: artist.map_or(String::new(), |artist| id(artist.gid())),
         artist: artist_name,
+    })
+}
+
+/// Rich metadata, technical details, and artwork slots for a track (contract v1.4).
+pub fn track_detail(
+    found: &metadata::Track,
+    quality_kbps: u32,
+    favorite: Option<bool>,
+    artist: Option<&metadata::Artist>,
+) -> Option<TrackDetail> {
+    let basic = track(found)?;
+    let album = found.album.get_or_default();
+    let contract_track = alpaca_sources::Track {
+        id: basic.id.clone(),
+        title: basic.title.clone(),
+        artist: basic.artist.clone(),
+        album: basic.album.clone(),
+        length_ms: i32::try_from(basic.length_ms.max(0)).unwrap_or(i32::MAX),
+        number: i32::try_from(basic.number.max(0)).unwrap_or(0),
+        disc: i32::try_from(basic.disc.max(0)).unwrap_or(0),
+        year: i32::try_from(basic.year.max(0)).unwrap_or(0),
+        genre: String::new(),
+        album_artist: basic.album_artist.clone(),
+        rating: 0,
+    };
+
+    let mut tags = BTreeMap::new();
+    let mut put = |k: &str, v: &str| {
+        let v = v.trim();
+        if !v.is_empty() {
+            tags.insert(k.to_string(), v.to_string());
+        }
+    };
+    put("title", &basic.title);
+    put("artist", &basic.artist);
+    put("album", &basic.album);
+    put("albumartist", &basic.album_artist);
+    if basic.year > 0 {
+        put("year", &basic.year.to_string());
+    }
+    if basic.number > 0 {
+        put("track", &basic.number.to_string());
+    }
+    if basic.disc > 0 {
+        put("disc", &basic.disc.to_string());
+    }
+    if album.date.year() > 0 {
+        let date = match (album.date.month(), album.date.day()) {
+            (m @ 1..=12, d @ 1..=31) => format!("{:04}-{m:02}-{d:02}", album.date.year()),
+            (m @ 1..=12, _) => format!("{:04}-{m:02}", album.date.year()),
+            _ => album.date.year().to_string(),
+        };
+        put("date", &date);
+    }
+    put("label", album.label());
+    if album.has_type() {
+        let kind = match album.type_() {
+            metadata::album::Type::ALBUM => "Album",
+            metadata::album::Type::SINGLE => "Single",
+            metadata::album::Type::COMPILATION => "Compilation",
+            metadata::album::Type::EP => "EP",
+            metadata::album::Type::AUDIOBOOK => "Audiobook",
+            metadata::album::Type::PODCAST => "Podcast",
+        };
+        put("release_type", kind);
+    }
+    if let Some(isrc) = found
+        .external_id
+        .iter()
+        .find(|ext| ext.type_().eq_ignore_ascii_case("isrc"))
+    {
+        put("isrc", isrc.id());
+    }
+    let copyrights: Vec<&str> = album
+        .copyright
+        .iter()
+        .map(|c| c.text().trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if !copyrights.is_empty() {
+        put("copyright", &copyrights.join(" / "));
+    }
+    let roles = |role: metadata::artist_with_role::ArtistRole| -> String {
+        found
+            .artist_with_role
+            .iter()
+            .filter(|a| a.role() == role)
+            .map(|a| a.artist_name().trim())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    put("composer", &roles(metadata::artist_with_role::ArtistRole::ARTIST_ROLE_COMPOSER));
+    put("conductor", &roles(metadata::artist_with_role::ArtistRole::ARTIST_ROLE_CONDUCTOR));
+    put("remixer", &roles(metadata::artist_with_role::ArtistRole::ARTIST_ROLE_REMIXER));
+    if found.explicit() {
+        put("explicit", "true");
+    }
+    put("uri", &format!("{TRACK}{}", basic.id));
+
+    let mut artworks = Vec::new();
+    if let Some((hex, width, height)) = cover_image(album) {
+        artworks.push(ArtworkRef {
+            id: format!("image:{hex}"),
+            role: ArtworkRole::FrontCover,
+            mime: "image/jpeg".into(),
+            width,
+            height,
+            ..ArtworkRef::default()
+        });
+    }
+    if let Some((hex, width, height)) = artist.and_then(portrait_image) {
+        artworks.push(ArtworkRef {
+            id: format!("image:{hex}"),
+            role: ArtworkRole::Artist,
+            mime: "image/jpeg".into(),
+            width,
+            height,
+            ..ArtworkRef::default()
+        });
+    }
+
+    let technical = TechnicalInfo {
+        codec: "vorbis".into(),
+        container: "ogg".into(),
+        bitrate_kbps: quality_kbps,
+        sample_rate: SAMPLE_RATE,
+        channels: 2,
+        length_ms: contract_track.length_ms,
+        ..TechnicalInfo::default()
+    };
+
+    Some(TrackDetail {
+        track: contract_track,
+        tags,
+        technical,
+        lyrics: None,
+        artworks,
+        stats: TrackStats {
+            play_count: 0,
+            rating: 0,
+            favorite,
+        },
+        capabilities: EditCapabilities::default(),
     })
 }
 
@@ -402,5 +565,48 @@ mod tests {
                 ("Third".to_string(), "Two".to_string(), "album"),
             ]
         );
+    }
+
+    #[test]
+    fn a_recorded_track_detail_carries_tags_technical_and_artworks() {
+        let mut artist = metadata::Artist::new();
+        let mut portrait = metadata::Image::new();
+        portrait.set_file_id(vec![0xab; 20]);
+        portrait.set_width(640);
+        portrait.set_height(640);
+        artist.portrait_group.mut_or_insert_default().image.push(portrait);
+
+        let detail = track_detail(
+            &recorded::<metadata::Track>("track.json"),
+            320,
+            Some(true),
+            Some(&artist),
+        )
+        .unwrap();
+        assert_eq!(detail.track.id, "15tdjaSaSNFxjrKtj52kDZ");
+        assert_eq!(detail.track.title, "Crestfallen");
+        assert_eq!(detail.tags.get("label").map(String::as_str), Some("Sumerian Records"));
+        assert_eq!(detail.tags.get("date").map(String::as_str), Some("2026-07-22"));
+        assert_eq!(detail.tags.get("release_type").map(String::as_str), Some("Single"));
+        assert_eq!(
+            detail.tags.get("uri").map(String::as_str),
+            Some("spotify:track:15tdjaSaSNFxjrKtj52kDZ")
+        );
+        assert_eq!(detail.technical.codec, "vorbis");
+        assert_eq!(detail.technical.container, "ogg");
+        assert_eq!(detail.technical.bitrate_kbps, 320);
+        assert_eq!(detail.technical.sample_rate, SAMPLE_RATE);
+        assert_eq!(detail.technical.channels, 2);
+        assert_eq!(detail.technical.length_ms, 244_064);
+        assert_eq!(detail.stats.favorite, Some(true));
+        assert_eq!(detail.artworks.len(), 2);
+        assert_eq!(detail.artworks[0].role, ArtworkRole::FrontCover);
+        assert_eq!(
+            detail.artworks[0].id,
+            "image:ab67616d0000b273e3f8fa5eebf3179532c29c78"
+        );
+        assert_eq!((detail.artworks[0].width, detail.artworks[0].height), (640, 640));
+        assert_eq!(detail.artworks[1].role, ArtworkRole::Artist);
+        assert_eq!(detail.artworks[1].id, format!("image:{}", "ab".repeat(20)));
     }
 }

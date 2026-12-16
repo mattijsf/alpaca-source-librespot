@@ -26,14 +26,17 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use alpaca_sources::{Account, Answer, MusicSource, Question, Setting, Step};
+use alpaca_sources::{
+    sniff_image_mime, Account, Answer, ArtworkData, MusicSource, Question, Setting, Step,
+    TrackDetail,
+};
 use librespot_protocol::context::Context;
 use librespot_protocol::context_page::ContextPage;
 use librespot_protocol::metadata;
 use librespot_protocol::playlist4_external::SelectedListContent;
 use tokio::runtime::Runtime;
 
-use crate::read::TRACK;
+use crate::read::{ARTIST, TRACK};
 use crate::service::{Live, Saved, Service};
 use crate::store::Store;
 
@@ -128,6 +131,22 @@ impl Librespot {
         done
     }
 
+    /// Fetches a picture by its hex file id from the service's image host.
+    fn fetch_image(&self, hex: &str) -> Result<Vec<u8>, String> {
+        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("there is no picture of this track".into());
+        }
+        let fetched = self.runtime.block_on(async {
+            let answer = self.pictures.get(format!("{PICTURES}{hex}")).send();
+            answer.await?.error_for_status()?.bytes().await
+        });
+        let bytes = fetched.map_err(|e| format!("the picture could not be fetched: {e}"))?;
+        if bytes.is_empty() || bytes.len() > LARGEST {
+            return Err("there is no picture of this track".into());
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// The cover of the album of the track `id`, or of the album `id` when it names one
     /// as `album:` and its id: a JPEG file's bytes, fetched from the service's pictures.
     /// A track an earlier answer named needs no session; an album is asked of the
@@ -147,19 +166,7 @@ impl Librespot {
             });
             known.map(|track| track.cover)
         };
-        let cover = cover.unwrap_or_default();
-        if cover.is_empty() || !cover.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("there is no picture of this track".into());
-        }
-        let fetched = self.runtime.block_on(async {
-            let answer = self.pictures.get(format!("{PICTURES}{cover}")).send();
-            answer.await?.error_for_status()?.bytes().await
-        });
-        let bytes = fetched.map_err(|e| format!("the picture could not be fetched: {e}"))?;
-        if bytes.is_empty() || bytes.len() > LARGEST {
-            return Err("there is no picture of this track".into());
-        }
-        Ok(bytes.to_vec())
+        self.fetch_image(&cover.unwrap_or_default())
     }
 }
 
@@ -225,6 +232,49 @@ impl MusicSource for Librespot {
 
     fn set(&self, id: &str, value: &str) -> Result<(), String> {
         settings::set(&self.store, id, value)
+    }
+
+    fn track_detail(&self, track: &str) -> Result<TrackDetail, String> {
+        if track.is_empty() || !track.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!("Librespot has no track {track}"));
+        }
+        let asked = Asked(self);
+        let uri = format!("{TRACK}{track}");
+        let found = asked.tracks(std::slice::from_ref(&uri))?;
+        let (_, meta) = found
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("Librespot has no track {track}"))?;
+        let artist_id = read::track(&meta)
+            .map(|t| t.artist_id)
+            .filter(|id| !id.is_empty());
+        let artist = artist_id.and_then(|id| {
+            let uri = format!("{ARTIST}{id}");
+            asked
+                .artists(std::slice::from_ref(&uri))
+                .ok()?
+                .into_iter()
+                .next()
+                .map(|(_, artist)| artist)
+        });
+        let quality = settings::quality(&self.store);
+        let favorite = library::is_liked(&self.store, track);
+        read::track_detail(&meta, quality, favorite, artist.as_ref())
+            .ok_or_else(|| format!("Librespot has no track {track}"))
+    }
+
+    fn artwork(&self, track: &str, art_id: &str) -> Result<ArtworkData, String> {
+        let bytes = if let Some(hex) = art_id.strip_prefix("image:") {
+            self.fetch_image(hex)?
+        } else if art_id.is_empty() || art_id == "front" || art_id == "primary" {
+            self.cover(track)?
+        } else {
+            return Err(format!("Librespot has no artwork slot {art_id}"));
+        };
+        Ok(ArtworkData {
+            mime: sniff_image_mime(&bytes).to_string(),
+            bytes,
+        })
     }
 }
 

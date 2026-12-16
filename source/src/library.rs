@@ -96,6 +96,13 @@ pub fn walk(service: &dyn Service, uri: &str, most: usize) -> Result<Vec<String>
     Ok(tracks)
 }
 
+/// Whether `id` is among the listener's saved tracks as last read; `None` when the
+/// library has not been read yet.
+pub fn is_liked(store: &Store, id: &str) -> Option<bool> {
+    let kept = store.read(LIKED)?;
+    Some(kept.lines().any(|line| line == id))
+}
+
 /// The tracks kept from earlier runs, by id.
 fn known(store: &Store) -> HashMap<String, Track> {
     let kept = store.read(KNOWN).unwrap_or_default();

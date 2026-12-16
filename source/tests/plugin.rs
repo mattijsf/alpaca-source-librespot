@@ -40,6 +40,8 @@ fn the_source_is_a_plugin_alpaca_finds_and_asks() {
     assert!(asked.unwrap_err().contains("sign in"));
     assert!(source.audio("4uLU6hMCjMI75M1A2tKUQC", 0).is_err());
     assert!(source.picture("4uLU6hMCjMI75M1A2tKUQC").is_err());
+    assert!(source.track_detail("4uLU6hMCjMI75M1A2tKUQC").is_err());
+    assert!(source.artwork("4uLU6hMCjMI75M1A2tKUQC", "unknown-slot").is_err());
     // what the service files nothing in, the source does not know
     let folders = source.ask(&Question::Folders, 0).unwrap();
     assert!(folders.unknown && folders.tracks.is_empty());
