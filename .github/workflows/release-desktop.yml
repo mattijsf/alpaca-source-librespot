@@ -116,4 +116,4 @@ jobs:
           cd dist
           sha256sum *.zip > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$TAG" *.zip SHA256SUMS --clobber
+          gh release upload "$TAG" *.zip SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
