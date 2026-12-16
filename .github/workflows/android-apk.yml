@@ -1,0 +1,109 @@
+# Builds and signs the Android Librespot source pack APK and attaches it to a GitHub release.
+#
+# Called automatically from release-please.yml when a new release is created, or manually:
+#   gh workflow run android-apk.yml -f tag=v0.9.0
+# Leaving `tag` empty builds the current branch and keeps the APK as a workflow artifact.
+#
+# Repository secrets required:
+#   APK_KEYSTORE_BASE64     the keystore file, base64-encoded
+#   APK_KEYSTORE_PASSWORD   keystore password (SOURCE_STORE_PASSWORD)
+#   APK_KEY_PASSWORD        key password (SOURCE_KEY_PASSWORD)
+name: Android APK
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag to build and attach the APK to
+        type: string
+        required: true
+    secrets:
+      APK_KEYSTORE_BASE64:
+        required: true
+      APK_KEYSTORE_PASSWORD:
+        required: true
+      APK_KEY_PASSWORD:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the APK to (empty = dry-run build of current branch)
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag }}
+      KEY_ALIAS: pack
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          submodules: recursive
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk
+
+      - name: Install NDK
+        run: "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358"
+
+      - name: Put the signing key in place
+        env:
+          KEYSTORE_BASE64: ${{ secrets.APK_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The APK_* signing secrets are not set; see the top of .github/workflows/android-apk.yml"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pack.keystore"
+          printf 'storeFile=%s\nkeyAlias=%s\n' "$RUNNER_TEMP/pack.keystore" "$KEY_ALIAS" > keystore.properties
+
+      - name: Build release APK
+        env:
+          SOURCE_STORE_PASSWORD: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+          SOURCE_KEY_PASSWORD: ${{ secrets.APK_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease
+
+      - name: Name and verify APK signature
+        id: apk
+        run: |
+          version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          file="alpaca-source-librespot-$version.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$file"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - name: Attach APK to release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "${{ steps.apk.outputs.file }}" -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Keep APK as workflow artifact
+        if: env.TAG == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.apk.outputs.file }}
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pack.keystore" keystore.properties

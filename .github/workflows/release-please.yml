@@ -1,6 +1,6 @@
 # Keeps a release pull request up to date from the conventional commits on
-# main. Merging that pull request bumps the version, writes CHANGELOG.md and
-# tags the release; it builds and publishes no APK.
+# main. Merging that pull request bumps the version, writes CHANGELOG.md,
+# tags the release, and builds/attaches the desktop archives and Android APK.
 name: release-please
 
 on:
@@ -15,8 +15,29 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+      - id: release
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # Called from here, not started by the release itself: a release made with
+  # this workflow's own token starts no other workflow.
+  desktop:
+    needs: release-please
+    if: needs.release-please.outputs.released == 'true'
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}
+
+  apk:
+    needs: release-please
+    if: needs.release-please.outputs.released == 'true'
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag }}
+    secrets: inherit
